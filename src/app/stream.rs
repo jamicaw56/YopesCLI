@@ -252,6 +252,7 @@ impl App {
                     }
                 }
                 self.active = None;
+                self.recover_dsml_tool_calls();
                 if self.pending_tools.is_empty() {
                     // The turn chain is over, so nothing is owed: a later
                     // `--resume` waits for a prompt instead of continuing.
@@ -673,5 +674,224 @@ impl App {
             return Ok(());
         }
         self.session.save(&path)
+    }
+
+    // ponytail: recovers DeepSeek-style DSML tool markup leaked into assistant text; remove if providers stop emitting raw DSML.
+    fn recover_dsml_tool_calls(&mut self) {
+        if !self.pending_tools.is_empty() {
+            return;
+        }
+        let Some(last) = self.session.messages.last_mut() else {
+            return;
+        };
+        if last.role != Role::Assistant || last.tool_calls.is_some() {
+            return;
+        }
+        let calls = parse_and_strip_dsml(&mut last.content);
+        if !calls.is_empty() {
+            last.tool_calls = Some(calls.clone());
+            self.pending_tools.extend(calls);
+        }
+    }
+}
+
+fn find_dsml_tag(haystack: &str, start: usize) -> Option<(usize, bool, usize)> {
+    let bytes = haystack.as_bytes();
+    let mut i = start;
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            let mut j = i + 1;
+            let closing = bytes.get(j) == Some(&b'/');
+            if closing {
+                j += 1;
+            }
+            while j < bytes.len() && bytes[j] == b' ' {
+                j += 1;
+            }
+            let bar1_len = if haystack[j..].starts_with('|') {
+                1
+            } else if haystack[j..].starts_with('｜') {
+                '｜'.len_utf8()
+            } else {
+                0
+            };
+            if bar1_len > 0 {
+                j += bar1_len;
+                while j < bytes.len() && bytes[j] == b' ' {
+                    j += 1;
+                }
+                if haystack[j..].starts_with("DSML") {
+                    j += 4;
+                    while j < bytes.len() && bytes[j] == b' ' {
+                        j += 1;
+                    }
+                    let bar2_len = if haystack[j..].starts_with('|') {
+                        1
+                    } else if haystack[j..].starts_with('｜') {
+                        '｜'.len_utf8()
+                    } else {
+                        0
+                    };
+                    if bar2_len > 0 {
+                        j += bar2_len;
+                        while j < bytes.len() && bytes[j] == b' ' {
+                            j += 1;
+                        }
+                        return Some((i, closing, j));
+                    }
+                }
+            }
+        }
+        i += haystack[i..].chars().next().map_or(1, char::len_utf8);
+    }
+    None
+}
+
+fn extract_attr<'a>(attrs: &'a str, key: &str) -> Option<&'a str> {
+    let needle = format!("{key}=\"");
+    let pos = attrs.find(&needle)?;
+    let rest = &attrs[pos + needle.len()..];
+    let end = rest.find('"')?;
+    Some(&rest[..end])
+}
+
+fn parse_and_strip_dsml(content: &mut String) -> Vec<crate::ToolCall> {
+    let Some((block_start, false, _)) = find_dsml_tag(content, 0) else {
+        return Vec::new();
+    };
+    let dsml_block = content[block_start..].to_owned();
+    content.truncate(block_start);
+    let trimmed_len = content.trim_end().len();
+    content.truncate(trimmed_len);
+
+    let mut calls = Vec::new();
+    let mut pos = 0;
+    while let Some((_tag_start, closing, after_prefix)) = find_dsml_tag(&dsml_block, pos) {
+        if closing || !dsml_block[after_prefix..].starts_with("invoke") {
+            pos = after_prefix;
+            continue;
+        }
+        let Some(gt_rel) = dsml_block[after_prefix..].find('>') else {
+            break;
+        };
+        let attrs = &dsml_block[after_prefix + "invoke".len()..after_prefix + gt_rel];
+        let body_start = after_prefix + gt_rel + 1;
+
+        // Find matching </...DSML...invoke>
+        let mut scan = body_start;
+        let mut body_end = None;
+        let mut next_pos = dsml_block.len();
+        while let Some((end_tag, is_close, end_after)) = find_dsml_tag(&dsml_block, scan) {
+            if is_close && dsml_block[end_after..].starts_with("invoke") {
+                if let Some(close_gt) = dsml_block[end_after..].find('>') {
+                    body_end = Some(end_tag);
+                    next_pos = end_after + close_gt + 1;
+                    break;
+                }
+            }
+            scan = end_after;
+        }
+        let Some(body_end) = body_end else {
+            break;
+        };
+        pos = next_pos;
+
+        let Some(raw_name) = extract_attr(attrs, "name") else {
+            continue;
+        };
+        let name = crate::tools::canonical_tool_name(raw_name).to_owned();
+        let body = &dsml_block[body_start..body_end];
+
+        let mut args = serde_json::Map::new();
+        let mut p_pos = 0;
+        while let Some((_ptag, p_close, p_after)) = find_dsml_tag(body, p_pos) {
+            if p_close || !body[p_after..].starts_with("parameter") {
+                p_pos = p_after;
+                continue;
+            }
+            let Some(p_gt) = body[p_after..].find('>') else {
+                break;
+            };
+            let p_attrs = &body[p_after + "parameter".len()..p_after + p_gt];
+            let p_val_start = p_after + p_gt + 1;
+
+            let mut p_scan = p_val_start;
+            let mut p_val_end = None;
+            let mut p_next = body.len();
+            while let Some((end_ptag, is_pclose, end_pafter)) = find_dsml_tag(body, p_scan) {
+                if is_pclose && body[end_pafter..].starts_with("parameter") {
+                    if let Some(close_pgt) = body[end_pafter..].find('>') {
+                        p_val_end = Some(end_ptag);
+                        p_next = end_pafter + close_pgt + 1;
+                        break;
+                    }
+                }
+                p_scan = end_pafter;
+            }
+            let Some(p_val_end) = p_val_end else {
+                break;
+            };
+            p_pos = p_next;
+
+            let Some(param_name) = extract_attr(p_attrs, "name") else {
+                continue;
+            };
+            let raw_val = &body[p_val_start..p_val_end];
+            let val = if extract_attr(p_attrs, "string") == Some("false") {
+                serde_json::from_str(raw_val)
+                    .unwrap_or_else(|_| serde_json::Value::String(raw_val.to_owned()))
+            } else {
+                serde_json::Value::String(raw_val.to_owned())
+            };
+            args.insert(param_name.to_owned(), val);
+        }
+
+        let id = format!("dsml_{}", calls.len());
+        calls.push(crate::ToolCall::new(
+            id,
+            name,
+            serde_json::Value::Object(args).to_string(),
+        ));
+    }
+    calls
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_and_strip_dsml;
+
+    #[test]
+    fn strips_truncated_dsml_and_recovers_no_incomplete_calls() {
+        let mut content = concat!(
+            "< | DSML | calls>\n",
+            "< | DSML | invoke name=\"grep\">\n",
+            "< | DSML | parameter name=\"path\" string=\"true\">server</ | DSML | parameter>\n",
+            "< | DSML | parameter name=\"pattern\" string=\"true\">buildDummyPrompt|STRESS_WOR"
+        )
+        .to_owned();
+        let calls = parse_and_strip_dsml(&mut content);
+        assert!(calls.is_empty());
+        assert!(content.is_empty());
+    }
+
+    #[test]
+    fn recovers_complete_dsml_tool_call() {
+        let mut content = concat!(
+            "Checking files.\n",
+            "<｜DSML｜function_calls>\n",
+            "<｜DSML｜invoke name=\"grep\">\n",
+            "<｜DSML｜parameter name=\"path\" string=\"true\">server</｜DSML｜parameter>\n",
+            "<｜DSML｜parameter name=\"limit\" string=\"false\">10</｜DSML｜parameter>\n",
+            "</｜DSML｜invoke>\n",
+            "</｜DSML｜function_calls>"
+        )
+        .to_owned();
+        let calls = parse_and_strip_dsml(&mut content);
+        assert_eq!(content, "Checking files.");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].function.name, "grep");
+        let parsed: serde_json::Value = serde_json::from_str(&calls[0].function.arguments).unwrap();
+        assert_eq!(parsed["path"], "server");
+        assert_eq!(parsed["limit"], 10);
     }
 }
