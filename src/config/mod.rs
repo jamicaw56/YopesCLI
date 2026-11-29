@@ -28,7 +28,7 @@ pub(crate) use saved::{
     last_seen_version, load_connected_providers, load_custom_providers, load_discord_client_id,
     load_endpoint_models, load_endpoint_secret, load_weather, rename_custom_provider,
     save_auto_compact, save_connection, save_diff_sides, save_discord_client_id,
-    save_endpoint_secret, save_last_seen_version, save_model, save_permission,
+    save_endpoint_secret, save_last_seen_version, save_model, save_music, save_permission,
     save_reasoning_effort, save_system_prompt, save_theme, save_weather, update_endpoint_models,
     update_model_context_window,
 };
@@ -232,6 +232,8 @@ pub struct Config {
     pub permission: Option<String>,
     /// Saved diff layout, when one was set.
     pub diff_sides: Option<bool>,
+    /// Whether the built-in yt-dlp music player sidebar is enabled.
+    pub music: bool,
 }
 
 pub struct Connection {
@@ -413,6 +415,7 @@ impl Config {
                     .unwrap_or_else(|| "dark".to_owned()),
                 permission: saved.as_ref().and_then(|saved| saved.permission.clone()),
                 diff_sides: saved.as_ref().and_then(|saved| saved.diff_sides),
+                music: saved.as_ref().is_some_and(|saved| saved.music),
             });
         }
 
@@ -516,6 +519,7 @@ impl Config {
                 .unwrap_or_else(|| "dark".to_owned()),
             permission: saved.as_ref().and_then(|saved| saved.permission.clone()),
             diff_sides: saved.as_ref().and_then(|saved| saved.diff_sides),
+            music: saved.as_ref().is_some_and(|saved| saved.music),
         })
     }
 }

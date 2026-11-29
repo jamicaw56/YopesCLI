@@ -368,6 +368,10 @@ pub struct App {
     pub mode: Mode,
     /// Whether history is summarized automatically when the context fills.
     pub auto_compact: bool,
+    /// Whether the built-in yt-dlp music player is enabled in settings.
+    pub music_enabled: bool,
+    /// Built-in music player state and right sidebar.
+    pub(crate) music: crate::music::MusicPlayer,
     /// Discord application id for Rich Presence: the shared application by
     /// default, the user's own when `/set discord <id>` set one, and `None`
     /// once `/set discord off` turned the feature off.
@@ -571,6 +575,8 @@ impl App {
             tools_mode: ToolsMode::default(),
             mode: Mode::default(),
             auto_compact,
+            music_enabled: false,
+            music: crate::music::MusicPlayer::default(),
             discord_client_id: config::load_discord_client_id(&config_path),
             attachments: Vec::new(),
             next_image: 0,
@@ -839,6 +845,7 @@ impl App {
     pub fn tick(&mut self) {
         self.spinner = self.spinner.wrapping_add(1);
         self.step_session_load();
+        self.music.poll();
         // A notice is transient: it dismisses itself after a few seconds, so
         // an old error stops sitting over output that arrived after it. The
         // ticker runs while a notice is up (see main's loop condition), which
@@ -883,6 +890,7 @@ impl App {
             || self.approval.is_some()
             || self.running_tool.is_some()
             || self.any_subagent_running()
+            || self.music.is_active()
             // A notice dismisses itself after a few seconds: the ticker runs
             // that expiry.
             || self.notice.is_some()

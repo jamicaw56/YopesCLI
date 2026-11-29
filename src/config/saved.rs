@@ -79,6 +79,9 @@ pub(super) struct SavedConfig {
     /// The place `/set weather` saved for theme `auto`; absent means off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) weather: Option<crate::weather::Place>,
+    /// Whether the built-in yt-dlp music player sidebar is enabled.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(super) music: bool,
 }
 
 fn auto_compact_default() -> bool {
@@ -130,6 +133,7 @@ impl SavedConfig {
             diff_sides: None,
             last_seen_version: None,
             weather: None,
+            music: false,
         }
     }
 }
@@ -720,6 +724,10 @@ pub(crate) fn save_system_prompt(path: &Path, value: Option<String>) -> Result<(
 
 pub(crate) fn save_auto_compact(path: &Path, value: bool) -> Result<()> {
     update_saved(path, |saved| saved.auto_compact = value)
+}
+
+pub(crate) fn save_music(path: &Path, value: bool) -> Result<()> {
+    update_saved(path, |saved| saved.music = value)
 }
 
 /// The Discord application id Rich Presence uses: the shared one until the user

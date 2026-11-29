@@ -13,7 +13,7 @@ pub(crate) struct SettingRow {
     pub label: &'static str,
 }
 
-pub(crate) const SETTING_ROWS: [SettingRow; 7] = [
+pub(crate) const SETTING_ROWS: [SettingRow; 8] = [
     SettingRow {
         key: "tools",
         label: "Permission",
@@ -42,6 +42,10 @@ pub(crate) const SETTING_ROWS: [SettingRow; 7] = [
         key: "discord",
         label: "Discord presence",
     },
+    SettingRow {
+        key: "music",
+        label: "Music player",
+    },
 ];
 
 /// The values a row cycles through, in order.
@@ -60,6 +64,7 @@ fn choices(key: &str) -> Vec<&'static str> {
         // Two states: `on` is the shared application, or the user's own id
         // when `/set discord <id>` set one.
         "discord" => vec!["off", "on"],
+        "music" => vec!["off", "on"],
         _ => Vec::new(),
     }
 }
@@ -104,6 +109,7 @@ impl App {
                 "off"
             }
             .to_owned(),
+            "music" => if self.music_enabled { "on" } else { "off" }.to_owned(),
             _ => String::new(),
         }
     }
@@ -165,6 +171,7 @@ impl App {
                 ));
             }
             "discord" => self.set_discord(&value),
+            "music" => self.set_music(&value),
             _ => {}
         }
     }

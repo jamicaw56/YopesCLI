@@ -542,11 +542,16 @@ impl App {
                     "effort" | "reasoning" => self.set_effort(&value),
                     "compact" => return self.set_compact(&value),
                     "discord" => self.set_discord(&value),
+                    "music" => self.set_music(&value),
                     "" => self.show_settings(),
                     other => self.error(format!("Unknown setting `{other}` · /set {SET_KEYS}")),
                 }
             }
             "/settings" => self.open_settings(),
+            "/music" => {
+                let args = parts.collect::<Vec<_>>().join(" ");
+                self.handle_music_command(&args);
+            }
             "/stats" => self.open_stats(),
             "/generate" => {
                 let prompt = parts.collect::<Vec<_>>().join(" ");
@@ -1022,6 +1027,76 @@ impl App {
         Action::None
     }
 
+    pub(crate) fn set_music(&mut self, value: &str) {
+        let value = value.trim().to_ascii_lowercase();
+        if value.is_empty() {
+            self.info(format!(
+                "Music player: {} · /set music on|off",
+                if self.music_enabled { "on" } else { "off" }
+            ));
+            return;
+        }
+        match value.as_str() {
+            "on" => {
+                if !crate::music::yt_dlp_available() {
+                    self.error(
+                        "yt-dlp is not installed or not on PATH — install yt-dlp to enable the music player.",
+                    );
+                    return;
+                }
+                self.music_enabled = true;
+                if let Err(err) = config::save_music(&self.config_path, true) {
+                    self.error(format!("Could not save music setting: {err}"));
+                    return;
+                }
+                self.info("Music player enabled — press Alt+M or /music to open the sidebar.");
+            }
+            "off" => {
+                self.music_enabled = false;
+                self.music.stop();
+                self.music.open = false;
+                self.music.focused = false;
+                if let Err(err) = config::save_music(&self.config_path, false) {
+                    self.error(format!("Could not save music setting: {err}"));
+                    return;
+                }
+                self.info("Music player disabled.");
+            }
+            _ => self.error("Usage: /set music on|off"),
+        }
+    }
+
+    pub(crate) fn handle_music_command(&mut self, args: &str) {
+        if !self.music_enabled {
+            self.info("Music player is disabled · enable it in /settings or /set music on");
+            return;
+        }
+        let trimmed = args.trim();
+        match trimmed.to_ascii_lowercase().as_str() {
+            "" => {
+                self.music.open = !self.music.open;
+                self.music.focused = self.music.open;
+            }
+            "pause" | "resume" | "toggle" => {
+                self.music.toggle_pause();
+            }
+            "stop" => {
+                self.music.stop();
+            }
+            "next" | "skip" => {
+                self.music.next();
+            }
+            "close" | "hide" => {
+                self.music.open = false;
+                self.music.focused = false;
+            }
+            _ => {
+                self.music.open = true;
+                self.music.play_or_queue(trimmed.to_owned());
+            }
+        }
+    }
+
     /// List what is installed, one line per skill, including where it came
     /// from. Nothing here reads files; discovery only checks names.
     pub(crate) fn show_skills(&mut self) {
@@ -1416,6 +1491,7 @@ pub(crate) mod tests {
             theme: "dark".to_owned(),
             permission: None,
             diff_sides: None,
+            music: false,
         };
         let backend = Backend::new(&config).expect("backend");
         App::new(

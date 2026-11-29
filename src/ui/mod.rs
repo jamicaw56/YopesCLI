@@ -30,14 +30,15 @@ mod glow;
 mod help;
 mod markdown;
 mod mockups;
+mod music;
 mod pickers;
 mod settings;
 mod stats;
 mod transcript;
 
 use self::{
-    agents::*, approval::*, changelog::*, composer::*, connect::*, glow::*, help::*, pickers::*,
-    settings::*, stats::*, transcript::*,
+    agents::*, approval::*, changelog::*, composer::*, connect::*, glow::*, help::*, music::*,
+    pickers::*, settings::*, stats::*, transcript::*,
 };
 
 /// How a `read_file` result surfaces in the transcript: quiet. The header and
@@ -563,17 +564,41 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     // transcript. `/agents` or the viewer still reach every run afterwards.
     // Narrower terminals keep the sidebar: its rows and badge truncate to
     // the box instead of the panel vanishing.
-    let show_sidebar = app.any_subagent_running() && area.width >= SIDEBAR_MIN_WIDTH;
-    let transcript_area = if show_sidebar {
+    let show_agents = app.any_subagent_running() && area.width >= SIDEBAR_MIN_WIDTH;
+    let show_music =
+        app.music_enabled && app.music.open && area.width >= MUSIC_SIDEBAR_MIN_WIDTH;
+    let transcript_area = if show_agents || show_music {
+        let width = if show_music {
+            MUSIC_SIDEBAR_WIDTH.max(SIDEBAR_WIDTH)
+        } else {
+            SIDEBAR_WIDTH
+        };
         let columns = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([Constraint::Min(20), Constraint::Length(SIDEBAR_WIDTH)])
+            .constraints([Constraint::Min(20), Constraint::Length(width)])
             .split(chunks[index]);
-        draw_agents_sidebar(frame, app, columns[1]);
+        if show_agents && show_music {
+            let stack = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Percentage(45), Constraint::Percentage(55)])
+                .split(columns[1]);
+            draw_agents_sidebar(frame, app, stack[0]);
+            draw_music_sidebar(frame, app, stack[1]);
+        } else if show_agents {
+            app.music.area = None;
+            app.music.button_hits.clear();
+            draw_agents_sidebar(frame, app, columns[1]);
+        } else {
+            app.sidebar_hits.clear();
+            app.sidebar_area = None;
+            draw_music_sidebar(frame, app, columns[1]);
+        }
         columns[0]
     } else {
         app.sidebar_hits.clear();
         app.sidebar_area = None;
+        app.music.area = None;
+        app.music.button_hits.clear();
         chunks[index]
     };
     draw_transcript(frame, app, transcript_area);

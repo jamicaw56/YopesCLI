@@ -181,6 +181,47 @@ impl App {
                 }
             }
         }
+        // Music sidebar: clicks hit transport buttons or focus the sidebar;
+        // clicks outside return focus to the composer.
+        if self.music_enabled && self.music.open {
+            if let Some((mx, my, mw, mh)) = self.music.area {
+                let over_music = mouse.column >= mx
+                    && mouse.column < mx + mw
+                    && mouse.row >= my
+                    && mouse.row < my + mh;
+                if over_music {
+                    if let MouseEventKind::Down(MouseButton::Left) = mouse.kind {
+                        self.music.focused = true;
+                        let hit = self
+                            .music
+                            .button_hits
+                            .iter()
+                            .find(|&&(row, x0, x1, _)| {
+                                row == mouse.row && mouse.column >= x0 && mouse.column < x1
+                            })
+                            .map(|&(_, _, _, btn)| btn);
+                        if let Some(btn) = hit {
+                            match btn {
+                                crate::music::MusicButton::TogglePause => {
+                                    self.music.toggle_pause();
+                                }
+                                crate::music::MusicButton::Stop => self.music.stop(),
+                                crate::music::MusicButton::Next => self.music.next(),
+                                crate::music::MusicButton::VolDown => self.music.volume_down(),
+                                crate::music::MusicButton::VolUp => self.music.volume_up(),
+                                crate::music::MusicButton::Close => {
+                                    self.music.open = false;
+                                    self.music.focused = false;
+                                }
+                            }
+                        }
+                        return Action::None;
+                    }
+                } else if let MouseEventKind::Down(MouseButton::Left) = mouse.kind {
+                    self.music.focused = false;
+                }
+            }
+        }
         // Sidebar runs: a click opens that run in the viewer.
         if let Some(index) = self
             .sidebar_hits
@@ -590,6 +631,62 @@ impl App {
             }
             self.should_quit = true;
             return Action::Quit;
+        }
+        // Alt+M toggles the music player sidebar when enabled in settings.
+        if self.connect.is_none()
+            && self.approval.is_none()
+            && key.modifiers.contains(KeyModifiers::ALT)
+            && matches!(key.code, KeyCode::Char('m' | 'M'))
+        {
+            if !self.music_enabled {
+                self.info("Music player is disabled · enable it in /settings or /set music on");
+            } else if !self.music.open {
+                self.music.open = true;
+                self.music.focused = true;
+            } else if !self.music.focused {
+                self.music.focused = true;
+            } else {
+                self.music.open = false;
+                self.music.focused = false;
+            }
+            return Action::None;
+        }
+        // Focused music sidebar captures typing and transport keys.
+        if self.music_enabled && self.music.open && self.music.focused {
+            match key.code {
+                KeyCode::Esc => {
+                    self.music.focused = false;
+                }
+                KeyCode::Enter => {
+                    let query = std::mem::take(&mut self.music.input);
+                    if query.trim().is_empty() {
+                        self.music.toggle_pause();
+                    } else {
+                        self.music.play_or_queue(query);
+                    }
+                }
+                KeyCode::Backspace => {
+                    self.music.input.pop();
+                }
+                KeyCode::Char(' ') if self.music.input.is_empty() => {
+                    self.music.toggle_pause();
+                }
+                KeyCode::Up if self.music.input.is_empty() => {
+                    self.music.volume_up();
+                }
+                KeyCode::Down if self.music.input.is_empty() => {
+                    self.music.volume_down();
+                }
+                KeyCode::Char(c)
+                    if !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
+                    self.music.input.push(c);
+                }
+                _ => {}
+            }
+            return Action::None;
         }
         // Session tabs: Ctrl+T opens, Alt+W closes, Alt+arrows and Alt+1..9
         // switch. Guarded against the connect modal so a new tab never

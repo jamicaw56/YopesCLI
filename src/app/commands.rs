@@ -8,7 +8,7 @@
 pub(crate) const EFFORT_CHOICES: &str = "Usage: /set effort off|none|low|medium|high|xhigh";
 
 /// The keys `/set` accepts, so an unknown one can list them.
-pub(crate) const SET_KEYS: &str = "tools, theme, weather, system, compact, effort, discord";
+pub(crate) const SET_KEYS: &str = "tools, theme, weather, system, compact, effort, discord, music";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CommandSpec {
@@ -34,11 +34,16 @@ impl CommandSpec {
     }
 }
 
-pub const COMMANDS: [CommandSpec; 22] = [
+pub const COMMANDS: [CommandSpec; 23] = [
     CommandSpec {
         name: "/help",
         description: "Show keys, commands and the version",
         argument: None,
+    },
+    CommandSpec {
+        name: "/music",
+        description: "Toggle music sidebar or play/pause/stop/next (needs yt-dlp)",
+        argument: Some("query"),
     },
     CommandSpec {
         name: "/session",
@@ -335,6 +340,7 @@ mod tests {
             command_names("/"),
             vec![
                 "/help",
+                "/music",
                 "/session",
                 "/new",
                 "/provider",
@@ -359,7 +365,7 @@ mod tests {
             ]
         );
         assert_eq!(command_names("/c"), vec!["/cd", "/compact"]);
-        assert_eq!(command_names("/m"), vec!["/models", "/mcp"]);
+        assert_eq!(command_names("/m"), vec!["/music", "/models", "/mcp"]);
         assert_eq!(command_names("/n"), vec!["/new"]);
         assert_eq!(command_names("/e"), vec!["/export"]);
         assert_eq!(command_names("/f"), vec!["/fork"]);

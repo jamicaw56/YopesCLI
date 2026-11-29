@@ -12,6 +12,7 @@ mod image_api;
 mod mcp;
 mod model_api;
 mod models;
+mod music;
 mod notify;
 mod session;
 mod skills;
@@ -104,6 +105,7 @@ async fn run() -> Result<()> {
     let auto_compact = config.auto_compact;
     let saved_permission = config.permission.clone();
     let saved_diff_sides = config.diff_sides;
+    let saved_music = config.music;
     let mut app = App::new(
         session,
         backend,
@@ -120,6 +122,7 @@ async fn run() -> Result<()> {
     if let Some(sides) = saved_diff_sides {
         app.diff_sides = sides;
     }
+    app.music_enabled = saved_music;
     // MCP servers start now, off this thread: the landing page shows each one
     // connect instead of waiting for the first tool request.
     mcp::start();

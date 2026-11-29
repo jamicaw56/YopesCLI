@@ -783,6 +783,7 @@ mod tests {
             theme: "dark".to_owned(),
             permission: None,
             diff_sides: None,
+            music: false,
         };
         let backend = Backend::new(&app_config).expect("backend");
         let mut app = App::new(
