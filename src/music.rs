@@ -402,6 +402,8 @@ fn fetch_with_yt_dlp(query: String, tx: mpsc::Sender<MusicEvent>) {
 
     let target = if query.starts_with("http://") || query.starts_with("https://") {
         query.clone()
+    } else if query.starts_with("spotify:") || query.contains("spotify.com") || query.contains("soundcloud.com") {
+        query.clone()
     } else {
         format!("ytsearch1:{query}")
     };
