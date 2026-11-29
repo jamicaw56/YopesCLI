@@ -586,6 +586,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             draw_music_sidebar(frame, app, stack[1]);
         } else if show_agents {
             app.music.area = None;
+            app.music.focused = false;
             app.music.button_hits.clear();
             draw_agents_sidebar(frame, app, columns[1]);
         } else {
@@ -598,6 +599,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         app.sidebar_hits.clear();
         app.sidebar_area = None;
         app.music.area = None;
+        app.music.focused = false;
         app.music.button_hits.clear();
         chunks[index]
     };

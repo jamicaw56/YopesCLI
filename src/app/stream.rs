@@ -695,18 +695,26 @@ impl App {
     }
 }
 
+fn skip_dsml_ignorable(haystack: &str, mut j: usize) -> usize {
+    while let Some(ch) = haystack[j..].chars().next() {
+        if ch.is_whitespace() || matches!(ch, '\u{200B}'..='\u{200F}' | '\u{2060}' | '\u{FEFF}') {
+            j += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    j
+}
+
 fn find_dsml_tag(haystack: &str, start: usize) -> Option<(usize, bool, usize)> {
     let bytes = haystack.as_bytes();
     let mut i = start;
     while i < bytes.len() {
         if bytes[i] == b'<' {
-            let mut j = i + 1;
+            let mut j = skip_dsml_ignorable(haystack, i + 1);
             let closing = bytes.get(j) == Some(&b'/');
             if closing {
-                j += 1;
-            }
-            while j < bytes.len() && bytes[j] == b' ' {
-                j += 1;
+                j = skip_dsml_ignorable(haystack, j + 1);
             }
             let bar1_len = if haystack[j..].starts_with('|') {
                 1
@@ -716,15 +724,9 @@ fn find_dsml_tag(haystack: &str, start: usize) -> Option<(usize, bool, usize)> {
                 0
             };
             if bar1_len > 0 {
-                j += bar1_len;
-                while j < bytes.len() && bytes[j] == b' ' {
-                    j += 1;
-                }
+                j = skip_dsml_ignorable(haystack, j + bar1_len);
                 if haystack[j..].starts_with("DSML") {
-                    j += 4;
-                    while j < bytes.len() && bytes[j] == b' ' {
-                        j += 1;
-                    }
+                    j = skip_dsml_ignorable(haystack, j + 4);
                     let bar2_len = if haystack[j..].starts_with('|') {
                         1
                     } else if haystack[j..].starts_with('｜') {
@@ -733,10 +735,7 @@ fn find_dsml_tag(haystack: &str, start: usize) -> Option<(usize, bool, usize)> {
                         0
                     };
                     if bar2_len > 0 {
-                        j += bar2_len;
-                        while j < bytes.len() && bytes[j] == b' ' {
-                            j += 1;
-                        }
+                        j = skip_dsml_ignorable(haystack, j + bar2_len);
                         return Some((i, closing, j));
                     }
                 }
@@ -893,5 +892,25 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&calls[0].function.arguments).unwrap();
         assert_eq!(parsed["path"], "server");
         assert_eq!(parsed["limit"], 10);
+    }
+
+    #[test]
+    fn recovers_dsml_with_zero_width_space() {
+        let mut content = concat!(
+            "\n\n<\u{200B}｜DSML｜ calls>\n",
+            "<\u{200B}｜DSML｜ invoke name=\"grep\">\n",
+            "<\u{200B}｜DSML｜ parameter name=\"pattern\" string=\"true\">rickroll<\u{200B}/｜DSML｜ parameter>\n",
+            "<\u{200B}｜DSML｜ parameter name=\"path\" string=\"true\">src<\u{200B}/｜DSML｜ parameter>\n",
+            "<\u{200B}/｜DSML｜ invoke>\n",
+            "<\u{200B}/｜DSML｜ calls>"
+        )
+        .to_owned();
+        let calls = parse_and_strip_dsml(&mut content);
+        assert!(content.is_empty());
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].function.name, "grep");
+        let parsed: serde_json::Value = serde_json::from_str(&calls[0].function.arguments).unwrap();
+        assert_eq!(parsed["pattern"], "rickroll");
+        assert_eq!(parsed["path"], "src");
     }
 }

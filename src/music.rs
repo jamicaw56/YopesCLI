@@ -7,9 +7,8 @@
 use std::{
     collections::VecDeque,
     fs::File,
-    io::BufReader,
     path::PathBuf,
-    process::Command,
+    process::{Command, Stdio},
     sync::{
         atomic::{AtomicU64, Ordering},
         mpsc,
@@ -20,15 +19,22 @@ use std::{
 
 static FETCH_SEQ: AtomicU64 = AtomicU64::new(1);
 
-/// Check whether `yt-dlp` is reachable on `PATH`.
+/// Check whether `yt-dlp` is reachable on `PATH` without spawning a subprocess
+/// on the UI thread (PyInstaller builds of `yt-dlp.exe` can stall for seconds
+/// or hang on Windows when invoked synchronously).
 pub(crate) fn yt_dlp_available() -> bool {
     if cfg!(test) {
         return true;
     }
-    Command::new("yt-dlp")
-        .arg("--version")
-        .output()
-        .is_ok_and(|out| out.status.success())
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    let names: &[&str] = if cfg!(windows) {
+        &["yt-dlp.exe", "yt-dlp.cmd", "yt-dlp.bat", "yt-dlp"]
+    } else {
+        &["yt-dlp"]
+    };
+    std::env::split_paths(&path_var).any(|dir| names.iter().any(|name| dir.join(name).is_file()))
 }
 
 #[derive(Debug, Clone)]
@@ -295,7 +301,7 @@ impl MusicPlayer {
 fn spawn_audio_thread(event_tx: mpsc::Sender<MusicEvent>) -> mpsc::Sender<AudioCmd> {
     let (cmd_tx, cmd_rx) = mpsc::channel::<AudioCmd>();
     thread::spawn(move || {
-        let Ok((_stream, handle)) = rodio::OutputStream::try_default() else {
+        let Ok(stream) = rodio::OutputStreamBuilder::open_default_stream() else {
             let _ = event_tx.send(MusicEvent::AudioError(
                 "No audio output device available.".to_owned(),
             ));
@@ -320,30 +326,30 @@ fn spawn_audio_thread(event_tx: mpsc::Sender<MusicEvent>) -> mpsc::Sender<AudioC
                             continue;
                         }
                     };
-                    let source = match rodio::Decoder::new(BufReader::new(file)) {
-                        Ok(src) => src,
-                        Err(err) => {
+                    let decode_result =
+                        std::panic::catch_unwind(|| rodio::Decoder::try_from(file));
+                    let source = match decode_result {
+                        Ok(Ok(src)) => src,
+                        Ok(Err(err)) => {
                             let _ = event_tx.send(MusicEvent::AudioError(format!(
                                 "Unsupported audio format: {err}"
                             )));
                             was_playing = false;
                             continue;
                         }
-                    };
-                    match rodio::Sink::try_new(&handle) {
-                        Ok(new_sink) => {
-                            new_sink.set_volume(volume);
-                            new_sink.append(source);
-                            sink = Some(new_sink);
-                            was_playing = true;
-                        }
-                        Err(err) => {
-                            let _ = event_tx.send(MusicEvent::AudioError(format!(
-                                "Audio sink error: {err}"
-                            )));
+                        Err(_) => {
+                            let _ = event_tx.send(MusicEvent::AudioError(
+                                "Audio decoder panicked on this file.".to_owned(),
+                            ));
                             was_playing = false;
+                            continue;
                         }
-                    }
+                    };
+                    let new_sink = rodio::Sink::connect_new(stream.mixer());
+                    new_sink.set_volume(volume);
+                    new_sink.append(source);
+                    sink = Some(new_sink);
+                    was_playing = true;
                 }
                 Ok(AudioCmd::TogglePause) => {
                     if let Some(active) = &sink {
@@ -401,6 +407,7 @@ fn fetch_with_yt_dlp(query: String, tx: mpsc::Sender<MusicEvent>) {
     };
 
     let output = Command::new("yt-dlp")
+        .stdin(Stdio::null())
         .args([
             "--no-playlist",
             "--no-warnings",

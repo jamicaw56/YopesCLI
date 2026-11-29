@@ -25,7 +25,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 ratatui = "0.29"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "stream", "native-tls"] }
 resvg = { version = "0.50", default-features = false }
-rodio = { version = "0.20", default-features = false, features = ["symphonia-all"] }
+rodio = { version = "0.21", default-features = false, features = ["playback", "symphonia-all"] }
 semver = "1.0.28"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

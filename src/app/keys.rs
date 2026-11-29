@@ -651,8 +651,16 @@ impl App {
             }
             return Action::None;
         }
-        // Focused music sidebar captures typing and transport keys.
-        if self.music_enabled && self.music.open && self.music.focused {
+        // Focused music sidebar captures typing and transport keys only while
+        // it is actually visible on screen and no modal is open.
+        if self.music_enabled
+            && self.music.open
+            && self.music.focused
+            && self.music.area.is_some()
+            && self.connect.is_none()
+            && self.approval.is_none()
+            && !self.settings_open
+        {
             match key.code {
                 KeyCode::Esc => {
                     self.music.focused = false;
