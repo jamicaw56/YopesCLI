@@ -39,6 +39,8 @@ const RESEND_AFTER: Duration = Duration::from_secs(30);
 pub struct Presence {
     pub details: String,
     pub state: String,
+    pub small_image: Option<String>,
+    pub small_text: Option<String>,
 }
 
 /// The presence for the running session: which workspace and mode, on which
@@ -52,6 +54,22 @@ pub fn presence(app: &App) -> Presence {
         .unwrap_or_else(|| app.working_dir().display().to_string());
     let mode = app.mode.label().to_owned();
     let model = app.backend.model().trim();
+
+    let (small_image, small_text) = if app.approval.is_some() {
+        (Some("approval".to_owned()), Some("Approval needed".to_owned()))
+    } else if app.running_tool.is_some() {
+        let name = app.running_tool.as_ref().map(|t| t.call.function.name.clone()).unwrap_or_else(|| "tool".to_owned());
+        (Some("tool".to_owned()), Some(format!("Running {name}")))
+    } else if app.compaction_active() {
+        (Some("compact".to_owned()), Some("Compacting context".to_owned()))
+    } else if app.is_streaming() {
+        (Some("thinking".to_owned()), Some("Thinking".to_owned()))
+    } else if app.generating_image {
+        (Some("image".to_owned()), Some("Generating image".to_owned()))
+    } else {
+        (Some("idle".to_owned()), Some("Idle".to_owned()))
+    };
+
     Presence {
         details: clip(&format!("{folder} · {mode} mode")),
         state: clip(&if model.is_empty() {
@@ -59,18 +77,27 @@ pub fn presence(app: &App) -> Presence {
         } else {
             format!("{mode} · {model}")
         }),
+        small_image,
+        small_text,
     }
 }
 
 impl Presence {
     fn activity(&self) -> serde_json::Value {
+        let mut assets = serde_json::json!({
+            "large_image": LARGE_IMAGE,
+            "large_text": LARGE_TEXT,
+        });
+        if let Some(img) = &self.small_image {
+            assets["small_image"] = serde_json::json!(img);
+        }
+        if let Some(txt) = &self.small_text {
+            assets["small_text"] = serde_json::json!(txt);
+        }
         serde_json::json!({
             "details": self.details,
             "state": self.state,
-            "assets": {
-                "large_image": LARGE_IMAGE,
-                "large_text": LARGE_TEXT,
-            },
+            "assets": assets,
             "timestamps": { "start": started_ms() },
         })
     }
@@ -317,15 +344,16 @@ mod tests {
         let presence = Presence {
             details: "YopesCLI · build mode".to_owned(),
             state: "build · gpt-4o".to_owned(),
+            small_image: Some("idle".to_owned()),
+            small_text: Some("Idle".to_owned()),
         };
         let activity = presence.activity();
         assert_eq!(activity["assets"]["large_image"], "yopes_logo");
         assert_eq!(activity["assets"]["large_text"], "YopesCLI");
+        assert_eq!(activity["assets"]["small_image"], "idle");
+        assert_eq!(activity["assets"]["small_text"], "Idle");
         assert_eq!(activity["details"], "YopesCLI · build mode");
         assert_eq!(activity["state"], "build · gpt-4o");
-        // Only the one asset, uploaded once to the shared application: a
-        // missing asset key makes Discord refuse the whole card.
-        assert!(activity["assets"].get("small_image").is_none());
         assert!(activity["timestamps"]["start"].as_u64().unwrap() > 0);
     }
 
