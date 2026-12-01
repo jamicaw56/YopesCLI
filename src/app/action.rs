@@ -1,7 +1,7 @@
 //! The state machine's vocabulary: notices shown to the user, the actions
 //! `main` dispatches, and the reports a turn streams back.
 
-use crate::config::AuthKind;
+use crate::config::{AuthKind, Protocol};
 use crate::diff::FileDiff;
 use crate::session::{Message, ToolCall};
 use crate::tools::Prompt;
@@ -86,6 +86,7 @@ pub enum Action {
     /// `base_url` is the endpoint the fetched list belongs to, so the saved
     /// model list of the right provider is reconciled against the response.
     FetchCustomModels {
+        protocol: Protocol,
         url: String,
         base_url: Option<String>,
         token: Option<String>,
@@ -94,7 +95,8 @@ pub enum Action {
     /// `/generate`: one image model call. The bytes come back through the
     /// image channel and are written to the workspace when they arrive.
     GenerateImage {
-        base_url: String,
+        /// The full endpoint the request goes to.
+        endpoint: String,
         auth: AuthKind,
         key: Option<String>,
         model: String,

@@ -280,10 +280,18 @@ impl App {
                 connect.error = None;
                 Action::None
             }
+            KeyCode::Tab if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                return self.handle_connect_add_provider(KeyEvent::new(
+                    KeyCode::BackTab,
+                    KeyModifiers::NONE,
+                ));
+            }
             KeyCode::Tab => {
                 connect.add_provider_field = match connect.add_provider_field {
                     AddProviderField::Name => AddProviderField::CompletionUrl,
-                    AddProviderField::CompletionUrl => AddProviderField::Token,
+                    AddProviderField::CompletionUrl => AddProviderField::Protocol,
+                    AddProviderField::Protocol => AddProviderField::Authentication,
+                    AddProviderField::Authentication => AddProviderField::Token,
                     AddProviderField::Token => AddProviderField::Done,
                     AddProviderField::Done => AddProviderField::Name,
                 };
@@ -293,7 +301,9 @@ impl App {
                 connect.add_provider_field = match connect.add_provider_field {
                     AddProviderField::Name => AddProviderField::Done,
                     AddProviderField::CompletionUrl => AddProviderField::Name,
-                    AddProviderField::Token => AddProviderField::CompletionUrl,
+                    AddProviderField::Protocol => AddProviderField::CompletionUrl,
+                    AddProviderField::Authentication => AddProviderField::Protocol,
+                    AddProviderField::Token => AddProviderField::Authentication,
                     AddProviderField::Done => AddProviderField::Token,
                 };
                 Action::None
@@ -302,35 +312,39 @@ impl App {
                 connect.add_provider_field = match connect.add_provider_field {
                     AddProviderField::Name => AddProviderField::Done,
                     AddProviderField::CompletionUrl => AddProviderField::Name,
-                    AddProviderField::Token => AddProviderField::CompletionUrl,
+                    AddProviderField::Protocol => AddProviderField::CompletionUrl,
+                    AddProviderField::Authentication => AddProviderField::Protocol,
+                    AddProviderField::Token => AddProviderField::Authentication,
                     AddProviderField::Done => AddProviderField::Token,
                 };
                 Action::None
             }
-            KeyCode::Left if connect.add_provider_field == AddProviderField::Token => {
-                connect.custom_auth_explicit = true;
-                connect.custom_auth = match connect.custom_auth {
-                    config::AuthKind::Bearer => config::AuthKind::None,
-                    config::AuthKind::Jwt => config::AuthKind::Bearer,
-                    config::AuthKind::XApiKey => config::AuthKind::Jwt,
-                    config::AuthKind::None => config::AuthKind::XApiKey,
-                };
+            KeyCode::Left if connect.add_provider_field == AddProviderField::Protocol => {
+                connect.custom_protocol = connect.custom_protocol.cycle(false);
+                connect.error = None;
                 Action::None
             }
-            KeyCode::Right if connect.add_provider_field == AddProviderField::Token => {
-                connect.custom_auth_explicit = true;
-                connect.custom_auth = match connect.custom_auth {
-                    config::AuthKind::Bearer => config::AuthKind::Jwt,
-                    config::AuthKind::Jwt => config::AuthKind::XApiKey,
-                    config::AuthKind::XApiKey => config::AuthKind::None,
-                    config::AuthKind::None => config::AuthKind::Bearer,
-                };
+            KeyCode::Right if connect.add_provider_field == AddProviderField::Protocol => {
+                connect.custom_protocol = connect.custom_protocol.cycle(true);
+                connect.error = None;
+                Action::None
+            }
+            KeyCode::Left if connect.add_provider_field == AddProviderField::Authentication => {
+                connect.custom_auth = connect.custom_auth.cycle(false);
+                connect.error = None;
+                Action::None
+            }
+            KeyCode::Right if connect.add_provider_field == AddProviderField::Authentication => {
+                connect.custom_auth = connect.custom_auth.cycle(true);
+                connect.error = None;
                 Action::None
             }
             KeyCode::Down => {
                 connect.add_provider_field = match connect.add_provider_field {
                     AddProviderField::Name => AddProviderField::CompletionUrl,
-                    AddProviderField::CompletionUrl => AddProviderField::Token,
+                    AddProviderField::CompletionUrl => AddProviderField::Protocol,
+                    AddProviderField::Protocol => AddProviderField::Authentication,
+                    AddProviderField::Authentication => AddProviderField::Token,
                     AddProviderField::Token => AddProviderField::Done,
                     AddProviderField::Done => AddProviderField::Name,
                 };
@@ -342,7 +356,9 @@ impl App {
                 } else {
                     connect.add_provider_field = match connect.add_provider_field {
                         AddProviderField::Name => AddProviderField::CompletionUrl,
-                        AddProviderField::CompletionUrl => AddProviderField::Token,
+                        AddProviderField::CompletionUrl => AddProviderField::Protocol,
+                        AddProviderField::Protocol => AddProviderField::Authentication,
+                        AddProviderField::Authentication => AddProviderField::Token,
                         AddProviderField::Token => AddProviderField::Done,
                         AddProviderField::Done => AddProviderField::Done,
                     };
@@ -409,5 +425,83 @@ impl App {
             }
             _ => Action::None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tab_focuses_protocol_and_auth_and_arrows_cycle_only_the_selection() {
+        let mut app = crate::app::test_app();
+        app.begin_connect();
+        let connect = app.connect.as_mut().unwrap();
+        connect.stage = ConnectStage::AddProvider;
+        connect.custom_name = "Test".to_owned();
+        connect.custom_endpoint = "https://example.test/v1".to_owned();
+        connect.custom_token = "private".to_owned();
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        app.handle_connect_key(key(KeyCode::Tab));
+        assert_eq!(
+            app.connect.as_ref().unwrap().add_provider_field,
+            AddProviderField::CompletionUrl
+        );
+        app.handle_connect_key(key(KeyCode::Tab));
+        assert_eq!(
+            app.connect.as_ref().unwrap().add_provider_field,
+            AddProviderField::Protocol
+        );
+        for expected in [
+            Protocol::Responses,
+            Protocol::Messages,
+            Protocol::Gemini,
+            Protocol::ChatCompletions,
+        ] {
+            app.handle_connect_key(key(KeyCode::Right));
+            assert_eq!(app.connect.as_ref().unwrap().custom_protocol, expected);
+        }
+        app.handle_connect_key(key(KeyCode::Left));
+        assert_eq!(
+            app.connect.as_ref().unwrap().custom_protocol,
+            Protocol::Gemini
+        );
+        app.handle_connect_key(key(KeyCode::Char('x')));
+        app.handle_connect_key(key(KeyCode::Tab));
+        assert_eq!(
+            app.connect.as_ref().unwrap().add_provider_field,
+            AddProviderField::Authentication
+        );
+        for expected in [AuthKind::XApiKey, AuthKind::None, AuthKind::Bearer] {
+            app.handle_connect_key(key(KeyCode::Right));
+            assert_eq!(app.connect.as_ref().unwrap().custom_auth, expected);
+        }
+        app.handle_connect_key(key(KeyCode::Left));
+        assert_eq!(app.connect.as_ref().unwrap().custom_auth, AuthKind::None);
+        app.handle_connect_key(key(KeyCode::Backspace));
+        let connect = app.connect.as_ref().unwrap();
+        assert_eq!(connect.custom_name, "Test");
+        assert_eq!(connect.custom_endpoint, "https://example.test/v1");
+        assert_eq!(connect.custom_token, "private");
+        app.handle_connect_key(key(KeyCode::Tab));
+        assert_eq!(
+            app.connect.as_ref().unwrap().add_provider_field,
+            AddProviderField::Token
+        );
+        app.handle_connect_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::SHIFT));
+        assert_eq!(
+            app.connect.as_ref().unwrap().add_provider_field,
+            AddProviderField::Authentication
+        );
+        app.handle_connect_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
+        assert_eq!(
+            app.connect.as_ref().unwrap().add_provider_field,
+            AddProviderField::Protocol
+        );
+        app.handle_connect_key(key(KeyCode::Enter));
+        assert_eq!(
+            app.connect.as_ref().unwrap().add_provider_field,
+            AddProviderField::Authentication
+        );
     }
 }

@@ -209,3 +209,64 @@ fn mockup_e_retry_footer() {
     let body = capture(&mut app, 96, 14);
     write("05-retry-footer", &body);
 }
+
+/// Full and compact music layouts alongside the real prompt/footer.
+#[test]
+fn mockup_f_music_layouts() {
+    if !enabled() {
+        return;
+    }
+    let mut app = crate::app::test_app();
+    app.music_enabled = true;
+    app.music.open = true;
+    app.music.focused = true;
+    app.music.state = crate::music::PlaybackState::Paused;
+    app.music.current = Some(crate::music::Track {
+        title: "A late night listening session".to_owned(),
+        path: std::path::PathBuf::new(),
+        duration_secs: Some(245),
+    });
+    app.music.queue.extend([
+        "Nujabes - Feather".to_owned(),
+        "Khruangbin - Friday Morning".to_owned(),
+        "Bonobo - Cirrus".to_owned(),
+    ]);
+    app.input.set("Keep the music separate from this prompt.");
+    for (name, width, height) in [
+        ("06-music-desktop", 140, 36),
+        ("07-music-medium", 100, 24),
+        ("08-music-compact", 86, 16),
+    ] {
+        let body = capture(&mut app, width, height);
+        write(name, &body);
+    }
+}
+
+/// Protocol/auth form at desktop and short-terminal sizes.
+#[test]
+fn mockup_g_provider_selectors() {
+    if !enabled() {
+        return;
+    }
+    let mut app = crate::app::test_app();
+    app.begin_connect();
+    let connect = app.connect_state_mut().unwrap();
+    connect.stage = crate::app::ConnectStage::AddProvider;
+    connect.custom_name = "Example API".to_owned();
+    connect.custom_endpoint = "https://example.test/v1".to_owned();
+    connect.custom_protocol = crate::config::Protocol::Responses;
+    connect.custom_auth = crate::config::AuthKind::XApiKey;
+    connect.custom_token = "example-key".to_owned();
+    connect.add_provider_field = crate::app::AddProviderField::Protocol;
+    for (name, width, height) in [
+        ("09-provider-protocol", 120, 32),
+        ("10-provider-short", 80, 18),
+    ] {
+        if height < 20 {
+            app.connect_state_mut().unwrap().add_provider_field =
+                crate::app::AddProviderField::Authentication;
+        }
+        let body = capture(&mut app, width, height);
+        write(name, &body);
+    }
+}

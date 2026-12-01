@@ -5,40 +5,15 @@ pub(super) fn draw_header(frame: &mut Frame, app: &mut App, area: Rect) {
     // The top row is the provider line alone: the window title already says
     // yopes, and a brand mark parked in the corner read as a stray footer.
     // The mode, the permission badge and the context load sit in the footer.
-    let ttft = app
-        .session
-        .messages
-        .iter()
-        .rev()
-        .find_map(|message| message.usage)
-        .map(|usage| usage.ttft_ms);
-    let bars = signal_bars(ttft);
-    // The meter keeps its own width out of the header's budget, so a narrow
-    // terminal drops the provider name before the bars collide with the spend.
-    let bars_w = if bars.is_empty() {
-        0
-    } else {
-        spans_width(&bars) + 1
-    };
     let right = header_right(
         app.backend.provider_label(),
         app.backend.model_display(),
         &app.spent_cost(),
-        usize::from(inner.width).saturating_sub(bars_w),
+        usize::from(inner.width),
     );
-    if !right.is_empty() || !bars.is_empty() {
-        let mut spans = Vec::with_capacity(3);
-        if !right.is_empty() {
-            spans.push(Span::raw(right));
-        }
-        if !bars.is_empty() {
-            if !spans.is_empty() {
-                spans.push(Span::raw(" "));
-            }
-            spans.extend(bars);
-        }
+    if !right.is_empty() {
         frame.render_widget(
-            Paragraph::new(Line::from(spans))
+            Paragraph::new(right)
                 .alignment(Alignment::Right)
                 .style(Style::default().fg(muted())),
             inner,
@@ -62,34 +37,6 @@ fn permission_badge(mode: ToolsMode) -> (&'static str, Style) {
             Style::default().fg(error()).add_modifier(Modifier::BOLD),
         ),
     }
-}
-
-/// Four ascending bars, the way a signal meter reads: the faster the last
-/// reply came back, the more of them light up. No sample yet, or a zero
-/// timing, draws nothing, so the header never shows a meter it cannot back.
-fn signal_bars(ttft_ms: Option<u64>) -> Vec<Span<'static>> {
-    const BARS: [&str; 4] = ["▁", "▃", "▅", "█"];
-    let Some(ms) = ttft_ms.filter(|ms| *ms > 0) else {
-        return Vec::new();
-    };
-    let (lit, color) = match ms {
-        0..=400 => (4, added()),
-        401..=900 => (3, warning()),
-        901..=2_000 => (2, error()),
-        _ => (1, blend(error(), dim(), 60)),
-    };
-    let mut spans = Vec::with_capacity(BARS.len() * 2);
-    for (index, bar) in BARS.iter().enumerate() {
-        if index > 0 {
-            // A cell of air between bars, the way a signal meter draws it.
-            spans.push(Span::raw(" "));
-        }
-        spans.push(Span::styled(
-            *bar,
-            Style::default().fg(if index < lit { color } else { dim() }),
-        ));
-    }
-    spans
 }
 
 /// The header's right side: provider, model and spend.
@@ -655,7 +602,36 @@ fn token_label(spent: Option<(u64, u64)>) -> String {
 }
 
 pub(super) fn draw_footer(frame: &mut Frame, app: &mut App, area: Rect) {
-    let inner = padded(area, 2);
+    // The footer owns its own band, split off the composer by a hairline rule:
+    // the prompt card ends above, and the status row starts under the rule.
+    let band = padded(area, 2);
+    if band.height == 0 || band.width == 0 {
+        return;
+    }
+    frame.render_widget(
+        Block::default().style(Style::default().bg(blend(
+            backdrop_base(&crate::theme::current()),
+            accent(),
+            4,
+        ))),
+        area,
+    );
+    frame.render_widget(
+        Paragraph::new("─".repeat(usize::from(band.width))).style(Style::default().fg(blend(
+            dim(),
+            accent(),
+            12,
+        ))),
+        Rect::new(band.x, band.y, band.width, 1),
+    );
+    let inner = Rect {
+        y: band.y.saturating_add(1),
+        height: band.height.saturating_sub(1),
+        ..band
+    };
+    if inner.height == 0 {
+        return;
+    }
     let context = app.context_tokens();
     let window = app
         .model_context_window()
@@ -843,9 +819,6 @@ fn text_idle() -> Color {
 #[cfg(test)]
 mod tests {
     use super::{context_label, header_right, token_label};
-    use ratatui::style::Color;
-    use ratatui::text::Span;
-
     /// The composer caret animates only while a keystroke is fresh: a glowing
     /// narrower bar that settles back into the steady caret.
     #[test]
@@ -891,37 +864,30 @@ mod tests {
     }
 
     #[test]
-    fn the_signal_bars_track_the_first_token_wait() {
-        assert!(super::signal_bars(None).is_empty());
-        // A zero timing means nothing was timed, not a perfect connection.
-        assert!(super::signal_bars(Some(0)).is_empty());
+    fn header_has_no_signal_meter_after_a_timed_reply() {
+        use crate::session::{Message, Role, Usage};
+        use ratatui::{Terminal, backend::TestBackend};
 
-        // The meter reads left to right, shortest bar first: the number of
-        // lit bars is what carries the speed.
-        let bars = |ms| super::signal_bars(Some(ms));
-        let lit = |spans: &[Span<'_>], color: Color| {
-            spans
-                .iter()
-                .filter(|span| span.style.fg == Some(color))
-                .count()
-        };
-        let text = |spans: &[Span<'_>]| {
-            spans
-                .iter()
-                .map(|span| span.content.to_string())
-                .collect::<String>()
-        };
-        assert_eq!(text(&bars(120)), "▁ ▃ ▅ █");
-        assert_eq!(lit(&bars(120), crate::ui::added()), 4);
-        assert_eq!(lit(&bars(700), crate::ui::warning()), 3);
-        assert_eq!(lit(&bars(1_500), crate::ui::error()), 2);
-        assert_eq!(lit(&bars(9_000), crate::ui::dim()), 3);
-        // The worst level is a darker red, still short of the plain error red.
-        assert!(
-            bars(9_000)
-                .iter()
-                .all(|span| span.style.fg != Some(crate::ui::error()))
+        let mut app = crate::app::test_app();
+        let expected = super::header_right(
+            app.backend.provider_label(),
+            app.backend.model_display(),
+            &app.spent_cost(),
+            96,
         );
+        let mut reply = Message::new(Role::Assistant, "Ready");
+        reply.usage = Some(Usage {
+            ttft_ms: 200,
+            ..Usage::default()
+        });
+        app.session.messages.push(reply);
+        let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        let header = screen_row(&terminal, 0);
+        assert_eq!(header.trim(), expected);
+        assert!(!header.chars().any(|c| "▁▃▅█".contains(c)), "{header}");
     }
 
     #[test]
@@ -980,7 +946,13 @@ mod tests {
         terminal
             .draw(|frame| crate::ui::draw(frame, &mut app))
             .unwrap();
-        let footer = screen_row(&terminal, 22);
+        // The footer band is the last two rows: a hairline rule, then status.
+        let rule = screen_row(&terminal, 22);
+        assert!(
+            rule.trim().chars().all(|cell| cell == '─') && rule.contains('─'),
+            "the footer has no rule of its own: {rule}"
+        );
+        let footer = screen_row(&terminal, 23);
         assert!(
             footer.contains("ctx "),
             "the context load is missing from the footer: {footer}"
@@ -996,7 +968,7 @@ mod tests {
     }
 
     #[test]
-    fn the_session_shortcut_row_sits_directly_above_the_footer() {
+    fn the_status_footer_is_separated_from_the_prompt() {
         use ratatui::{Terminal, backend::TestBackend};
 
         let mut app = crate::app::test_app();
@@ -1004,8 +976,13 @@ mod tests {
         terminal
             .draw(|frame| crate::ui::draw(frame, &mut app))
             .unwrap();
-        let footer = screen_row(&terminal, 22);
-        assert!(!screen_row(&terminal, 23).contains("Alt+H sessions"));
+        let rule = screen_row(&terminal, 22);
+        assert!(
+            rule.trim().chars().all(|cell| cell == '─') && rule.contains('─'),
+            "{rule}"
+        );
+        let footer = screen_row(&terminal, 23);
+        assert!(!footer.contains("Alt+H sessions"));
         assert!(footer.contains("build"), "{footer}");
         assert!(footer.contains("[ON]"), "{footer}");
     }
@@ -1169,7 +1146,7 @@ mod tests {
             .unwrap();
         let header = screen_row(&terminal, 0);
         let tabs = screen_row(&terminal, 1);
-        let footer = screen_row(&terminal, 22);
+        let footer = screen_row(&terminal, 23);
         assert!(!header.contains("[ON]"), "badge in header: {header}");
         assert!(!header.contains(" │ "), "tab separator in header: {header}");
         assert!(!header.contains("build"), "mode in header: {header}");

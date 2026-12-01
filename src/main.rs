@@ -726,17 +726,18 @@ fn dispatch(
             base_url,
             token,
             auth,
+            protocol,
         } => {
             let sender = channels.models.clone();
             tokio::spawn(async move {
-                let result = model_api::fetch_models(&url, auth, token.as_deref())
+                let result = model_api::fetch_models(&url, auth, token.as_deref(), protocol)
                     .await
                     .map_err(|error| format!("{error:#}"));
                 let _ = sender.send((base_url, result));
             });
         }
         Action::GenerateImage {
-            base_url,
+            endpoint,
             auth,
             key,
             model,
@@ -744,7 +745,7 @@ fn dispatch(
         } => {
             let sender = channels.images.clone();
             tokio::spawn(async move {
-                let result = image_api::generate(&base_url, auth, key.as_deref(), &model, &prompt)
+                let result = image_api::generate(&endpoint, auth, key.as_deref(), &model, &prompt)
                     .await
                     .map_err(|error| format!("{error:#}"));
                 let _ = sender.send(result);
@@ -899,7 +900,8 @@ fn spawn_tool_calls(calls: Vec<ToolCall>, app: &mut App, channels: &Channels) {
         // other configured providers whose key the run can use without a
         // password. A subagent that keeps failing switches down this list
         // instead of dying with hours of work behind it.
-        let mut failover: Vec<(String, String, Option<String>, AuthKind)> = Vec::new();
+        let mut failover: Vec<(String, String, Option<String>, AuthKind, config::Protocol)> =
+            Vec::new();
         for saved in backend.saved_models() {
             if saved.id.eq_ignore_ascii_case(backend.model())
                 || failover
@@ -913,6 +915,7 @@ fn spawn_tool_calls(calls: Vec<ToolCall>, app: &mut App, channels: &Channels) {
                 backend.base_url().to_owned(),
                 backend.api_key().map(str::to_owned),
                 backend.auth(),
+                backend.protocol(),
             ));
         }
         for provider in app.custom_providers() {
@@ -930,7 +933,9 @@ fn spawn_tool_calls(calls: Vec<ToolCall>, app: &mut App, channels: &Channels) {
                         .map(str::to_owned)
                         .filter(|key| !key.trim().is_empty())
                 });
-            let Some(key) = key else { continue };
+            if provider.auth.requires_token() && key.is_none() {
+                continue;
+            }
             let Some(first) = provider.models.first() else {
                 continue;
             };
@@ -943,8 +948,9 @@ fn spawn_tool_calls(calls: Vec<ToolCall>, app: &mut App, channels: &Channels) {
             failover.push((
                 first.id.clone(),
                 provider.base_url.clone(),
-                Some(key),
+                key,
                 provider.auth,
+                provider.protocol,
             ));
         }
         tokio::spawn(async move {
@@ -1097,8 +1103,9 @@ fn spawn_tool_calls(calls: Vec<ToolCall>, app: &mut App, channels: &Channels) {
                     }
                     // The model or endpoint keeps failing: switch to the next
                     // one on the failover ladder instead of giving up.
-                    if let Some((model, base_url, key, auth)) = failover.next() {
+                    if let Some((model, base_url, key, auth, protocol)) = failover.next() {
                         run_backend = backend.failover(&model, &base_url, key.as_deref(), auth);
+                        run_backend.set_protocol(protocol);
                         round_attempts = 0;
                         let _ = delegate_sender.send(crate::app::DelegateUpdate::Note {
                             run,

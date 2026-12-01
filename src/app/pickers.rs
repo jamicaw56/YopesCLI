@@ -176,16 +176,23 @@ impl App {
         } else {
             ProviderKind::OpenAi
         };
+        let protocol = custom
+            .as_ref()
+            .map(|provider| provider.protocol)
+            .or_else(|| connected.as_ref().map(|provider| provider.protocol))
+            .unwrap_or_else(|| Protocol::for_provider(kind));
         self.backend.configure(
             kind,
             choice.provider.clone(),
             choice.id.clone(),
             base.clone(),
-            api_key,
+            api_key.filter(|_| auth.requires_token()),
             auth,
             models.clone(),
         );
+        self.backend.set_protocol(protocol);
         let connection = Connection {
+            protocol,
             provider: kind,
             provider_name: choice.provider.clone(),
             model: choice.id.clone(),
@@ -227,7 +234,7 @@ impl App {
                 let url = custom
                     .models_url
                     .clone()
-                    .unwrap_or_else(|| format!("{}/models", custom.base_url.trim_end_matches('/')));
+                    .unwrap_or_else(|| custom.protocol.models_url(&custom.base_url));
                 let token = custom.token.clone();
                 let auth = custom.auth;
                 self.fetching_models = true;
@@ -236,6 +243,7 @@ impl App {
                     base_url: Some(custom.base_url.clone()),
                     token,
                     auth,
+                    protocol: custom.protocol,
                 };
             }
             return Action::None;
@@ -248,7 +256,7 @@ impl App {
                 .find(|p| p.base_url.trim_end_matches('/') == active_base.trim_end_matches('/'));
             let url = custom
                 .and_then(|c| c.models_url.clone())
-                .unwrap_or_else(|| format!("{}/models", active_base.trim_end_matches('/')));
+                .unwrap_or_else(|| self.backend.protocol().models_url(&active_base));
             let token = custom.and_then(|c| c.token.clone());
             let auth = self.backend.auth();
             self.fetching_models = true;
@@ -257,6 +265,7 @@ impl App {
                 base_url: Some(active_base.clone()),
                 token,
                 auth,
+                protocol: self.backend.protocol(),
             }
         } else if self.backend.provider_kind() != ProviderKind::Unconfigured {
             Action::None
@@ -1015,6 +1024,7 @@ mod tests {
 
         let config = Config {
             provider: ProviderKind::OpenAi,
+            protocol: crate::config::Protocol::ChatCompletions,
             provider_label: "OpenAI".to_owned(),
             model: "gpt-4o".to_owned(),
             base_url: "https://api.openai.com/v1".to_owned(),
@@ -1033,6 +1043,7 @@ mod tests {
             permission: None,
             diff_sides: None,
             music: false,
+            image_url: None,
         };
         let backend = Backend::new(&config).expect("backend");
         let mut app = App::new(

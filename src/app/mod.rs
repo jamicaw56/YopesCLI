@@ -17,7 +17,7 @@ use ratatui::{
 
 use crate::{
     backend::{Backend, StreamEvent},
-    config::{self, AuthKind, Connection, ProviderKind, SavedModel},
+    config::{self, AuthKind, Connection, Protocol, ProviderKind, SavedModel},
     diff::FileDiff,
     session::{self, ImageAttachment, Message, Role, Session, TaskState, ToolCall},
     skills, tools,

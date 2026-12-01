@@ -37,6 +37,20 @@ impl App {
             }
             return;
         }
+        // A pasted song/URL belongs to the focused music search, not the
+        // message composer underneath it. Keep control codes out of the row.
+        if self.music_enabled
+            && self.music.open
+            && self.music.focused
+            && self.music.area.is_some()
+            && !self.settings_open
+            && !self.show_help
+        {
+            self.music
+                .input
+                .extend(value.chars().filter(|c| !c.is_control()));
+            return;
+        }
         if !self.show_help && !self.settings_open {
             if let Some(path) = pasted_image_path(value) {
                 if let Ok(bytes) = std::fs::read(&path) {

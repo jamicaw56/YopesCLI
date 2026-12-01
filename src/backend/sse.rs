@@ -374,7 +374,7 @@ struct ToolCallBuilder {
 const PROGRESS_STEP: u64 = 1024;
 
 /// Best-effort read of one string field from partially streamed tool arguments.
-fn progress_detail(name: &str, arguments: &str) -> String {
+pub(super) fn progress_detail(name: &str, arguments: &str) -> String {
     let key = match name {
         "list_dir" | "read_file" | "write_file" | "edit_file" => "path",
         "run_command" => "command",

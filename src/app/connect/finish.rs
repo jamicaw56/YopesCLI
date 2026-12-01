@@ -63,6 +63,7 @@ impl App {
                     connect.custom_name = saved.name.clone();
                     connect.custom_endpoint = saved.base_url.clone();
                     connect.custom_auth = saved.auth;
+                    connect.custom_protocol = saved.protocol;
                     connect.custom_models = saved.models.clone();
                     connect.custom_models_url = saved.models_url.clone().unwrap_or_default();
                     connect.custom_token = saved.token.clone().unwrap_or_default();
@@ -84,7 +85,7 @@ impl App {
                     connect.custom_endpoint.clear();
                     connect.custom_token.clear();
                     connect.custom_auth = config::AuthKind::Bearer;
-                    connect.custom_auth_explicit = false;
+                    connect.custom_protocol = config::Protocol::ChatCompletions;
                     connect.custom_token_dirty = false;
                     connect.token_only_save = false;
                     connect.custom_models.clear();
@@ -276,13 +277,6 @@ impl App {
         };
 
         if let Some(connect) = self.connect.as_mut() {
-            let local_without_token = (endpoint.contains("://localhost")
-                || endpoint.contains("://127.0.0.1")
-                || endpoint.contains("://0.0.0.0"))
-                && connect.custom_token.trim().is_empty();
-            if !connect.custom_auth_explicit && local_without_token {
-                connect.custom_auth = config::AuthKind::None;
-            }
             connect.custom_flow = true;
             connect.custom_name = name;
             connect.custom_endpoint = endpoint;
@@ -301,7 +295,7 @@ impl App {
 
     /// Fetch the model list from the custom provider's models endpoint.
     pub(crate) fn fetch_custom_models(&mut self) -> Action {
-        let (endpoint, configured, auth, token) = {
+        let (endpoint, configured, auth, token, protocol) = {
             let Some(connect) = self.connect.as_ref() else {
                 return Action::None;
             };
@@ -327,14 +321,20 @@ impl App {
             } else {
                 Some(typed)
             };
-            (endpoint, configured, connect.custom_auth, token)
+            (
+                endpoint,
+                configured,
+                connect.custom_auth,
+                token.filter(|_| connect.custom_auth.requires_token()),
+                connect.custom_protocol,
+            )
         };
         if endpoint.is_empty() {
             self.connect_error("Enter the completion endpoint first.");
             return Action::None;
         }
         let url = if configured.is_empty() {
-            format!("{endpoint}/models")
+            protocol.models_url(&endpoint)
         } else {
             configured
         };
@@ -347,6 +347,7 @@ impl App {
             base_url: Some(endpoint.clone()),
             token,
             auth,
+            protocol,
         }
     }
 
@@ -532,6 +533,7 @@ impl App {
                     let url = connect.custom_models_url.trim();
                     (!url.is_empty()).then(|| url.to_owned())
                 },
+                connect.custom_protocol,
             )
         };
         let (
@@ -544,6 +546,7 @@ impl App {
             custom_provider_id,
             unlocked,
             models_url,
+            protocol,
         ) = plan;
         let effective_model_id = if let Some(ref mid) = model_id {
             if !models.iter().any(|model| &model.id == mid) && !models.is_empty() {
@@ -577,7 +580,11 @@ impl App {
         };
         if auth.requires_token() && runtime_key.is_none() {
             if let Some(connect) = self.connect.as_mut() {
-                connect.stage = ConnectStage::CustomToken;
+                if connect.stage == ConnectStage::AddProvider {
+                    connect.add_provider_field = AddProviderField::Token;
+                } else {
+                    connect.stage = ConnectStage::CustomToken;
+                }
                 connect.error = Some(format!("Enter a token for {}.", auth.label()));
             }
             return Action::None;
@@ -586,6 +593,7 @@ impl App {
         // encrypted token stays encrypted.
         let reuse_secret = stored_key.is_none() && unlocked.is_some();
         let connection = Connection {
+            protocol,
             provider: ProviderKind::Custom,
             provider_name: name.clone(),
             model: effective_model_id.clone(),
@@ -609,6 +617,7 @@ impl App {
             auth,
             models,
         );
+        self.backend.set_protocol(protocol);
         self.connect = None;
         if let Err(error) = saved {
             self.error(format!("Connected, but could not save: {error:#}"));
@@ -645,6 +654,70 @@ mod tests {
     use crate::backend::Backend;
     use crate::config::{AuthKind, Connection, ProviderKind, SavedModel};
 
+    #[test]
+    fn add_provider_persists_protocol_and_auth_and_reconnects_them() {
+        for protocol in Protocol::ALL {
+            for auth in [AuthKind::Bearer, AuthKind::XApiKey, AuthKind::None] {
+                let dir = crate::temp::unique_dir("provider-protocol-auth");
+                let mut app = crate::app::test_app();
+                app.config_path = dir.join("config.json");
+                app.begin_connect();
+                let connect = app.connect.as_mut().unwrap();
+                connect.stage = ConnectStage::AddProvider;
+                connect.custom_name = "Chosen provider".to_owned();
+                connect.custom_endpoint = "https://example.test/v1".to_owned();
+                connect.custom_protocol = protocol;
+                connect.custom_auth = auth;
+                connect.custom_token = "test-key".to_owned();
+                connect.custom_model_id = "test-model".to_owned();
+                app.submit_add_provider();
+                assert!(app.connect.is_none());
+                assert_eq!(app.backend.protocol(), protocol);
+                assert_eq!(app.backend.auth(), auth);
+                assert_eq!(
+                    app.backend.api_key(),
+                    auth.requires_token().then_some("test-key")
+                );
+                let saved = config::load_custom_providers(&app.config_path);
+                assert_eq!(saved.len(), 1);
+                assert_eq!(saved[0].protocol, protocol);
+                assert_eq!(saved[0].auth, auth);
+                let raw: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(&app.config_path).unwrap()).unwrap();
+                assert_eq!(raw["protocol"], serde_json::to_value(protocol).unwrap());
+                assert_eq!(raw["auth"], serde_json::to_value(auth).unwrap());
+                app.begin_connect();
+                app.select_connect_item();
+                assert_eq!(app.connect.as_ref().unwrap().custom_protocol, protocol);
+                assert_eq!(app.connect.as_ref().unwrap().custom_auth, auth);
+                app.finish_custom_connect(None);
+                assert_eq!(app.backend.protocol(), protocol);
+                assert_eq!(app.backend.auth(), auth);
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+
+    #[test]
+    fn missing_bearer_key_keeps_selectors_available_in_the_add_form() {
+        let mut app = crate::app::test_app();
+        app.begin_connect();
+        let connect = app.connect.as_mut().unwrap();
+        connect.stage = ConnectStage::AddProvider;
+        connect.custom_name = "Local".to_owned();
+        connect.custom_endpoint = "http://localhost:8181/v1".to_owned();
+        app.submit_add_provider();
+        let connect = app.connect.as_ref().unwrap();
+        assert_eq!(connect.stage, ConnectStage::AddProvider);
+        assert_eq!(
+            connect.custom_auth,
+            AuthKind::Bearer,
+            "never silently override the visible auth choice"
+        );
+        assert_eq!(connect.add_provider_field, AddProviderField::Token);
+        assert!(connect.error.as_ref().unwrap().contains("token"));
+    }
+
     /// Editing a saved endpoint's key replaces it: the field starts empty
     /// instead of holding the old key, and Enter writes the new one to disk
     /// without touching the endpoint's models.
@@ -663,6 +736,7 @@ mod tests {
             api_key: Some("sk-old".to_owned()),
             api_key_env: None,
             auth: AuthKind::Bearer,
+            protocol: crate::config::Protocol::ChatCompletions,
             models: vec![SavedModel {
                 id: "model-a".to_owned(),
                 name: "Model A".to_owned(),
@@ -744,6 +818,7 @@ mod tests {
             api_key: None,
             api_key_env: None,
             auth: AuthKind::None,
+            protocol: crate::config::Protocol::ChatCompletions,
             models: vec![
                 SavedModel {
                     id: "model-a".to_owned(),
@@ -771,6 +846,7 @@ mod tests {
             base_url: base.to_owned(),
             api_key: None,
             auth: AuthKind::None,
+            protocol: crate::config::Protocol::ChatCompletions,
             models: connection.models.clone(),
             system_prompt: None,
             custom_providers: Vec::new(),
@@ -784,6 +860,7 @@ mod tests {
             permission: None,
             diff_sides: None,
             music: false,
+            image_url: None,
         };
         let backend = Backend::new(&app_config).expect("backend");
         let mut app = App::new(
@@ -831,6 +908,7 @@ mod tests {
             name: name.to_owned(),
             base_url: url.to_owned(),
             auth: AuthKind::Bearer,
+            protocol: crate::config::Protocol::ChatCompletions,
             models: Vec::new(),
             models_url: None,
             token: None,

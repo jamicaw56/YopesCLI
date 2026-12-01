@@ -5,6 +5,9 @@
 //! `retry` sends them with backoff, and `sse` parses the streamed replies.
 
 mod messages;
+#[cfg(test)]
+mod protocol_tests;
+mod responses;
 mod retry;
 mod sse;
 
@@ -16,7 +19,7 @@ use reqwest::Client;
 use tokio::sync::mpsc;
 
 use crate::{
-    config::{AuthKind, Config, ProviderKind, SavedModel},
+    config::{AuthKind, Config, Protocol, ProviderKind, SavedModel},
     session::{Message, Role, ToolCall},
     tools::{self, Prompt},
 };
@@ -124,10 +127,14 @@ impl StreamEvent {
 
 #[derive(Clone)]
 pub struct Backend {
+    protocol: Protocol,
     provider: ProviderKind,
     provider_label: String,
     model: String,
     base_url: String,
+    /// Endpoint `/generate` calls, when the user set one that is not
+    /// `<base_url>/images/generations`.
+    image_url: Option<String>,
     api_key: Option<String>,
     auth: AuthKind,
     models: Vec<SavedModel>,
@@ -148,9 +155,11 @@ impl Default for Backend {
     fn default() -> Self {
         Self {
             provider: ProviderKind::Unconfigured,
+            protocol: Protocol::default(),
             provider_label: "unconfigured".to_owned(),
             model: String::new(),
             base_url: String::new(),
+            image_url: None,
             api_key: None,
             auth: AuthKind::None,
             models: Vec::new(),
@@ -171,9 +180,11 @@ impl Backend {
             .context("creating HTTP client")?;
         Ok(Self {
             provider: config.provider,
+            protocol: config.protocol,
             provider_label: config.provider_label.clone(),
             model: config.model.clone(),
             base_url: config.base_url.trim_end_matches('/').to_owned(),
+            image_url: config.image_url.clone(),
             api_key: config.api_key.clone(),
             auth: config.auth,
             models: config.models.clone(),
@@ -218,12 +229,38 @@ impl Backend {
         &self.base_url
     }
 
+    /// The endpoint `/generate` calls: the user's own URL when they set one,
+    /// the connected provider's `<base>/images/generations` otherwise.
+    pub fn image_url(&self) -> Option<&str> {
+        self.image_url.as_deref()
+    }
+
+    pub fn set_image_url(&mut self, url: Option<String>) {
+        self.image_url = url;
+    }
+
     pub fn api_key(&self) -> Option<&str> {
         self.api_key.as_deref()
     }
 
     pub const fn auth(&self) -> AuthKind {
         self.auth
+    }
+
+    pub const fn protocol(&self) -> Protocol {
+        self.protocol
+    }
+
+    pub fn set_protocol(&mut self, protocol: Protocol) {
+        self.protocol = protocol;
+    }
+
+    fn authorize(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match (self.auth, self.api_key.as_deref()) {
+            (AuthKind::Bearer | AuthKind::Jwt, Some(key)) => request.bearer_auth(key),
+            (AuthKind::XApiKey, Some(key)) => request.header("x-api-key", key),
+            _ => request,
+        }
     }
 
     pub fn saved_models(&self) -> &[SavedModel] {
@@ -269,6 +306,9 @@ impl Backend {
         clone.base_url = base_url.trim_end_matches('/').to_owned();
         clone.api_key = api_key.map(str::to_owned);
         clone.auth = auth;
+        if base_url.trim_end_matches('/') != self.base_url {
+            clone.provider = ProviderKind::Custom;
+        }
         clone
     }
 
@@ -338,6 +378,7 @@ impl Backend {
         models: Vec<SavedModel>,
     ) {
         self.provider = provider;
+        self.protocol = Protocol::for_provider(provider);
         self.provider_label = provider_label;
         self.model = model;
         self.base_url = base_url.trim_end_matches('/').to_owned();
@@ -351,6 +392,7 @@ impl Backend {
     pub fn reset_connection(&mut self) {
         let default = Self::default();
         self.provider = default.provider;
+        self.protocol = default.protocol;
         self.provider_label = default.provider_label;
         self.model = default.model;
         self.base_url = default.base_url;
@@ -435,17 +477,52 @@ impl Backend {
             _ if self.auth.requires_token() && self.api_key.is_none() => {
                 Err(anyhow!("no API key configured; run /provider connect"))
             }
-            ProviderKind::OpenAi | ProviderKind::Custom => {
-                self.stream_openai(
-                    request_id,
-                    &messages,
-                    prompt,
-                    mode_note.clone(),
-                    &workspace,
-                    &events,
-                )
-                .await
-            }
+            ProviderKind::OpenAi | ProviderKind::Custom => match self.protocol {
+                Protocol::ChatCompletions => {
+                    self.stream_openai(
+                        request_id,
+                        &messages,
+                        prompt,
+                        mode_note.clone(),
+                        &workspace,
+                        &events,
+                    )
+                    .await
+                }
+                Protocol::Responses => {
+                    self.stream_responses(
+                        request_id,
+                        &messages,
+                        prompt,
+                        mode_note.clone(),
+                        &workspace,
+                        &events,
+                    )
+                    .await
+                }
+                Protocol::Messages => {
+                    self.stream_anthropic(
+                        request_id,
+                        &messages,
+                        prompt,
+                        mode_note.clone(),
+                        &workspace,
+                        &events,
+                    )
+                    .await
+                }
+                Protocol::Gemini => {
+                    self.stream_gemini(
+                        request_id,
+                        &messages,
+                        prompt,
+                        mode_note.clone(),
+                        &workspace,
+                        &events,
+                    )
+                    .await
+                }
+            },
             ProviderKind::Ollama => {
                 self.stream_ollama(
                     request_id,
@@ -768,7 +845,9 @@ impl Backend {
                 .header("anthropic-version", "2023-06-01")
                 .header("content-type", "application/json")
                 .json(&request);
-            if let Some(api_key) = &self.api_key {
+            if self.provider == ProviderKind::Custom {
+                builder = self.authorize(builder);
+            } else if let Some(api_key) = &self.api_key {
                 builder = builder.header("x-api-key", api_key.as_str());
             }
             builder
@@ -820,7 +899,9 @@ impl Backend {
                 .post(&url)
                 .header("content-type", "application/json")
                 .json(&request);
-            if let Some(api_key) = &self.api_key {
+            if self.provider == ProviderKind::Custom {
+                builder = self.authorize(builder);
+            } else if let Some(api_key) = &self.api_key {
                 builder = builder.header("x-goog-api-key", api_key.as_str());
             }
             builder
@@ -860,30 +941,55 @@ impl std::fmt::Display for OutputLimit {
 impl std::error::Error for OutputLimit {}
 
 fn anthropic_url(base_url: &str) -> String {
-    let base_url = base_url.trim_end_matches('/');
-    if base_url.ends_with("/messages") {
-        base_url.to_owned()
-    } else {
-        format!("{base_url}/messages")
-    }
+    generation_url(base_url, "/messages")
 }
 
 fn gemini_url(base_url: &str, model: &str) -> String {
-    let base = base_url.trim_end_matches('/');
-    if base.contains(":streamGenerateContent") {
-        base.to_owned()
-    } else {
-        format!("{base}/models/{model}:streamGenerateContent?alt=sse")
-    }
+    let base = generation_url(
+        base_url,
+        &format!(
+            "/models/{}:streamGenerateContent",
+            model.trim_start_matches("models/")
+        ),
+    );
+    let Ok(mut url) = reqwest::Url::parse(&base) else {
+        return base;
+    };
+    let query = url
+        .query_pairs()
+        .filter(|(key, _)| key != "alt")
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect::<Vec<_>>();
+    url.set_query(None);
+    url.query_pairs_mut()
+        .extend_pairs(query)
+        .append_pair("alt", "sse");
+    url.to_string()
 }
 
 fn completion_url(base_url: &str) -> String {
-    let base_url = base_url.trim_end_matches('/');
-    if base_url.ends_with("/chat/completions") {
-        base_url.to_owned()
-    } else {
-        format!("{base_url}/chat/completions")
-    }
+    generation_url(base_url, "/chat/completions")
+}
+
+/// Change only the URL path: a full generation endpoint and proxy query
+/// parameters are both accepted without duplicating protocol suffixes.
+fn generation_url(base: &str, suffix: &str) -> String {
+    let Ok(mut url) = reqwest::Url::parse(base.trim()) else {
+        return format!("{}{suffix}", base.trim_end_matches('/'));
+    };
+    let path = url.path().trim_end_matches('/');
+    let root = ["/chat/completions", "/responses", "/messages"]
+        .iter()
+        .find_map(|end| path.strip_suffix(end))
+        .or_else(|| {
+            path.split_once("/models/")
+                .filter(|(_, tail)| tail.contains(":streamGenerateContent"))
+                .map(|(root, _)| root)
+        })
+        .unwrap_or(path);
+    let path = format!("{root}{suffix}");
+    url.set_path(&path);
+    url.to_string()
 }
 
 #[cfg(test)]

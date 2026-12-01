@@ -539,6 +539,7 @@ impl App {
                     "compact" => return self.set_compact(&value),
                     "discord" => self.set_discord(&value),
                     "music" => self.set_music(&value),
+                    "image-endpoint" | "image" | "images" => self.set_image_endpoint(&value),
                     "" => self.show_settings(),
                     other => self.error(format!("Unknown setting `{other}` · /set {SET_KEYS}")),
                 }
@@ -743,10 +744,11 @@ impl App {
         };
         let message = format!(
             "Settings · tools {} · mode {} · theme {} · effort {effort} · \
-             auto compact {auto_compact} · diff {diff} · system {system} · /set {SET_KEYS}",
+             auto compact {auto_compact} · diff {diff} · system {system} · image {} · /set {SET_KEYS}",
             self.tools_mode.label(),
             self.mode.label(),
             crate::theme::current_name(),
+            self.backend.image_url().unwrap_or("provider default"),
         );
         self.info(message);
     }
@@ -1475,6 +1477,7 @@ pub(crate) mod tests {
     pub(crate) fn test_app() -> App {
         let config = Config {
             provider: ProviderKind::OpenAi,
+            protocol: crate::config::Protocol::ChatCompletions,
             provider_label: "OpenAI".to_owned(),
             model: "gpt-4o".to_owned(),
             base_url: "https://api.openai.com/v1".to_owned(),
@@ -1493,6 +1496,7 @@ pub(crate) mod tests {
             permission: None,
             diff_sides: None,
             music: false,
+            image_url: None,
         };
         let backend = Backend::new(&config).expect("backend");
         App::new(
@@ -1848,6 +1852,7 @@ pub(crate) mod tests {
             connect.stage = ConnectStage::AddProvider;
             connect.custom_name = "Ollama".to_owned();
             connect.custom_endpoint = "http://localhost:11434/v1".to_owned();
+            connect.custom_auth = AuthKind::None;
             connect.custom_model_id = String::new();
             connect.custom_model_name = String::new();
         }
@@ -1945,6 +1950,8 @@ pub(crate) mod tests {
         // One saved session still gets the browser, including on the landing page.
         app.handle_key(alt_h());
         assert!(app.session_picker.is_some());
+        // Session JSON is loaded incrementally by the existing tick handler.
+        app.step_session_load();
         assert_eq!(app.session_picker_count(), 1);
         app.handle_key(alt_h());
         assert!(app.session_picker.is_none());

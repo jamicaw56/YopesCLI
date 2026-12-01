@@ -34,6 +34,10 @@ pub struct ToolCall {
     /// the next request unless the functionCall part carries it back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thought_signature: Option<String>,
+    /// Replayable Responses output for a tool round, attached once to its
+    /// first call. Includes encrypted reasoning and assistant phase metadata.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub responses_context: Vec<serde_json::Value>,
 }
 
 impl ToolCall {
@@ -50,6 +54,7 @@ impl ToolCall {
                 arguments: arguments.into(),
             },
             thought_signature: None,
+            responses_context: Vec::new(),
         }
     }
 }

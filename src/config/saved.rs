@@ -14,12 +14,14 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AuthKind, CONFIG_VERSION, ConnectedProvider, Connection, CustomProvider, ProviderKind,
-    SavedModel, SavedProvider, StoredSecret, credentials,
+    AuthKind, CONFIG_VERSION, ConnectedProvider, Connection, CustomProvider, Protocol,
+    ProviderKind, SavedModel, SavedProvider, StoredSecret, credentials,
 };
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct SavedConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) protocol: Option<Protocol>,
     pub(super) version: u32,
     #[serde(default)]
     pub(super) provider: ProviderKind,
@@ -82,6 +84,10 @@ pub(super) struct SavedConfig {
     /// Whether the built-in yt-dlp music player sidebar is enabled.
     #[serde(default, skip_serializing_if = "is_false")]
     pub(super) music: bool,
+    /// Endpoint `/generate` calls; absent means the connected provider's
+    /// `<base>/images/generations`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) image_url: Option<String>,
 }
 
 fn auto_compact_default() -> bool {
@@ -95,6 +101,8 @@ fn is_false(value: &bool) -> bool {
 
 #[derive(Debug, Serialize, Deserialize)]
 struct SavedCustomProvider {
+    #[serde(default)]
+    protocol: Protocol,
     id: String,
     name: String,
     base_url: String,
@@ -112,6 +120,7 @@ impl SavedConfig {
     fn empty() -> Self {
         Self {
             version: CONFIG_VERSION,
+            protocol: None,
             provider: ProviderKind::Unconfigured,
             provider_name: String::new(),
             model: String::new(),
@@ -134,6 +143,7 @@ impl SavedConfig {
             last_seen_version: None,
             weather: None,
             music: false,
+            image_url: None,
         }
     }
 }
@@ -155,6 +165,7 @@ pub(super) fn custom_providers(saved: Option<&SavedConfig>) -> Vec<CustomProvide
         let id =
             slug_provider_name(&saved.provider_name, &[]).unwrap_or_else(|| "custom".to_owned());
         providers.push(CustomProvider {
+            protocol: saved.protocol.unwrap_or_default(),
             id,
             name: if saved.provider_name.trim().is_empty() {
                 "Custom".to_owned()
@@ -179,6 +190,7 @@ pub(super) fn custom_providers(saved: Option<&SavedConfig>) -> Vec<CustomProvide
 
 fn custom_provider_from_saved(saved: &SavedCustomProvider) -> CustomProvider {
     CustomProvider {
+        protocol: saved.protocol,
         id: saved.id.clone(),
         name: saved.name.clone(),
         base_url: saved.base_url.clone(),
@@ -351,6 +363,7 @@ pub(crate) fn save_connection(
         provided_secret
     };
     saved.provider = connection.provider;
+    saved.protocol = Some(connection.protocol);
     saved.provider_name = connection.provider_name.clone();
     saved.model = connection.model.clone();
     saved.base_url = connection.base_url.trim_end_matches('/').to_owned();
@@ -363,6 +376,7 @@ pub(crate) fn save_connection(
     let entry = saved.provider_keys.entry(endpoint.clone()).or_default();
     entry.provider_id = connection.provider_id.clone();
     entry.provider_kind = connection.provider;
+    entry.protocol = Some(connection.protocol);
     entry.provider_name = connection.provider_name.clone();
     entry.secret = secret.clone();
     entry.models = models.clone();
@@ -383,6 +397,7 @@ pub(crate) fn save_connection(
                 .unwrap_or_else(|| "custom".to_owned()),
         };
         let entry = SavedCustomProvider {
+            protocol: connection.protocol,
             id: id.clone(),
             name: display_name,
             base_url: saved.base_url.clone(),
@@ -654,6 +669,9 @@ pub(crate) fn load_connected_providers(path: &Path) -> Vec<ConnectedProvider> {
         .provider_keys
         .iter()
         .map(|(base_url, stored)| ConnectedProvider {
+            protocol: stored
+                .protocol
+                .unwrap_or_else(|| Protocol::for_provider(stored.provider_kind)),
             base_url: base_url.clone(),
             provider_id: stored.provider_id.clone(),
             provider_kind: if stored.provider_kind == ProviderKind::Unconfigured {
@@ -728,6 +746,16 @@ pub(crate) fn save_auto_compact(path: &Path, value: bool) -> Result<()> {
 
 pub(crate) fn save_music(path: &Path, value: bool) -> Result<()> {
     update_saved(path, |saved| saved.music = value)
+}
+
+/// Store the endpoint `/generate` calls, or clear it with `None` so the
+/// connected provider's own `<base>/images/generations` is used again.
+pub(crate) fn save_image_url(path: &Path, value: Option<String>) -> Result<()> {
+    update_saved(path, |saved| {
+        saved.image_url = value
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+    })
 }
 
 /// The Discord application id Rich Presence uses: the shared one until the user
@@ -943,6 +971,27 @@ mod tests {
     };
 
     #[test]
+    fn old_custom_configs_default_to_chat_and_keep_auth_without_protocol_field() {
+        let dir = crate::temp::unique_dir("legacy-protocol");
+        let path = dir.join("config.json");
+        std::fs::write(&path, serde_json::json!({
+            "version":CONFIG_VERSION, "provider":"custom", "provider_name":"Legacy",
+            "base_url":"https://example.test/v1", "model":"test-model", "auth":"x-api-key",
+            "custom_providers":[{"id":"legacy","name":"Legacy", "base_url":"https://example.test/v1", "auth":"x-api-key","models":[]}]
+        }).to_string()).unwrap();
+        let saved = load_saved(&path).unwrap().unwrap();
+        assert_eq!(saved.protocol, None);
+        assert_eq!(saved.auth, AuthKind::XApiKey);
+        let providers = load_custom_providers(&path);
+        assert_eq!(
+            providers[0].protocol,
+            crate::config::Protocol::ChatCompletions
+        );
+        assert_eq!(providers[0].auth, AuthKind::XApiKey);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn auto_compact_defaults_to_on_when_absent() {
         let path =
             std::env::temp_dir().join(format!("yopes-compact-test-{}.json", std::process::id()));
@@ -961,6 +1010,7 @@ mod tests {
         let _ = fs::remove_file(&path);
         let mut connection = Connection {
             provider: ProviderKind::Custom,
+            protocol: crate::config::Protocol::ChatCompletions,
             provider_name: "Test".to_owned(),
             model: "one".to_owned(),
             base_url: "https://example.test/v1".to_owned(),
@@ -1027,6 +1077,7 @@ mod tests {
         let _ = fs::remove_file(&path);
         let connection = |name: &str, base_url: &str, key: &str| Connection {
             provider: ProviderKind::OpenAi,
+            protocol: crate::config::Protocol::ChatCompletions,
             provider_name: name.to_owned(),
             model: "one".to_owned(),
             base_url: base_url.to_owned(),
@@ -1084,6 +1135,7 @@ mod tests {
         let _ = fs::remove_file(&path);
         let connection = Connection {
             provider: ProviderKind::OpenAi,
+            protocol: crate::config::Protocol::ChatCompletions,
             provider_name: "One".to_owned(),
             model: "m".to_owned(),
             base_url: "https://one.test/v1".to_owned(),
@@ -1149,6 +1201,7 @@ mod tests {
         let _ = fs::remove_file(&path);
         let connection = Connection {
             provider: ProviderKind::Custom,
+            protocol: crate::config::Protocol::ChatCompletions,
             provider_name: "Test".to_owned(),
             model: "one".to_owned(),
             base_url: "https://example.test/v1".to_owned(),
@@ -1244,6 +1297,7 @@ mod tests {
         let _ = fs::remove_file(&path);
         let connection = Connection {
             provider: ProviderKind::OpenAi,
+            protocol: crate::config::Protocol::ChatCompletions,
             provider_name: "OpenAI".to_owned(),
             model: "gpt-4o".to_owned(),
             base_url: "https://api.openai.com/v1".to_owned(),
@@ -1280,6 +1334,7 @@ mod tests {
         let _ = fs::remove_file(&path);
         let connection = Connection {
             provider: ProviderKind::Custom,
+            protocol: crate::config::Protocol::ChatCompletions,
             provider_name: "TestCustom".to_owned(),
             model: "m1".to_owned(),
             base_url: "https://custom.test/v1".to_owned(),
@@ -1316,6 +1371,7 @@ mod tests {
         let _ = fs::remove_file(&path);
         let connection = Connection {
             provider: ProviderKind::Custom,
+            protocol: crate::config::Protocol::ChatCompletions,
             provider_name: "OriginalName".to_owned(),
             model: "m1".to_owned(),
             base_url: "https://custom.test/v1".to_owned(),
@@ -1352,6 +1408,7 @@ mod tests {
         let _ = fs::remove_file(&path);
         let conn1 = Connection {
             provider: ProviderKind::Custom,
+            protocol: crate::config::Protocol::ChatCompletions,
             provider_name: "CustomOne".to_owned(),
             model: "m1".to_owned(),
             base_url: "https://shared.test/v1".to_owned(),
@@ -1370,6 +1427,7 @@ mod tests {
         };
         let conn2 = Connection {
             provider: ProviderKind::Custom,
+            protocol: crate::config::Protocol::ChatCompletions,
             provider_name: "CustomTwo".to_owned(),
             model: "m2".to_owned(),
             base_url: "https://shared.test/v1".to_owned(),
@@ -1411,6 +1469,7 @@ mod tests {
         // A catalog connection stores its key for the endpoint...
         let catalog = Connection {
             provider: ProviderKind::OpenAi,
+            protocol: crate::config::Protocol::ChatCompletions,
             provider_name: "One".to_owned(),
             model: "m".to_owned(),
             base_url: "https://one.test/v1".to_owned(),
@@ -1430,6 +1489,7 @@ mod tests {
         // to wipe the stored key, and the next run asked for it again.
         let custom = Connection {
             provider: ProviderKind::Custom,
+            protocol: crate::config::Protocol::ChatCompletions,
             provider_name: "Reconnected".to_owned(),
             model: "m".to_owned(),
             base_url: "https://one.test/v1".to_owned(),
@@ -1459,6 +1519,7 @@ mod tests {
         let _ = fs::remove_file(&path);
         let connection = Connection {
             provider: ProviderKind::Custom,
+            protocol: crate::config::Protocol::ChatCompletions,
             provider_name: "One".to_owned(),
             model: "m".to_owned(),
             base_url: "https://one.test/v1".to_owned(),

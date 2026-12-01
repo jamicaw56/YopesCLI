@@ -61,10 +61,12 @@ pub fn decode(body: &str) -> Result<Vec<u8>> {
 
 /// Ask the endpoint for one image and return its bytes.
 ///
-/// A reply that only carries a URL is followed once: providers that hand out a
-/// link do not inline the pixels.
+/// `endpoint` is the URL the POST goes to, so a user-set image endpoint
+/// (`/set image-endpoint`) is honoured as given. A reply that only carries a
+/// URL is followed once: providers that hand out a link do not inline the
+/// pixels.
 pub async fn generate(
-    base_url: &str,
+    endpoint: &str,
     auth: AuthKind,
     key: Option<&str>,
     model: &str,
@@ -83,7 +85,7 @@ pub async fn generate(
         "n": 1,
         "size": SIZE,
     });
-    let mut request = client.post(url_for(base_url)).json(&body);
+    let mut request = client.post(endpoint.trim()).json(&body);
     if let Some(key) = key.map(str::trim).filter(|key| !key.is_empty()) {
         request = match auth {
             AuthKind::Bearer | AuthKind::Jwt => request.bearer_auth(key),
@@ -94,10 +96,8 @@ pub async fn generate(
     let sent = request
         .send()
         .await
-        .context("contacting the image endpoint")?
-        .error_for_status()
-        .context("generating the image")?;
-    let bytes = sent.bytes().await.context("reading the image reply")?;
+        .context("contacting the image endpoint")?;
+    let bytes = success(sent).await.context("generating the image")?;
     let text = String::from_utf8_lossy(&bytes);
     // The image itself travels in the JSON body, never as the response body:
     // a PNG here means the endpoint answered something we do not understand.
@@ -109,14 +109,10 @@ pub async fn generate(
                     .get(&url)
                     .send()
                     .await
-                    .context("fetching the generated image")?
-                    .error_for_status()
-                    .context("downloading the generated image")?;
-                return Ok(fetched
-                    .bytes()
+                    .context("fetching the generated image")?;
+                return success(fetched)
                     .await
-                    .context("reading the generated image")?
-                    .to_vec());
+                    .context("downloading the generated image");
             }
             Ok(decoded)
         }
@@ -124,13 +120,64 @@ pub async fn generate(
     }
 }
 
-/// The file name an image is saved under: `image-<stamp>.png`, with a counter
+/// The body of a successful reply; on a failure status, the endpoint's own
+/// reason, because that text is the whole diagnosis (a model the provider does
+/// not serve, a prompt it refused).
+async fn success(response: reqwest::Response) -> Result<Vec<u8>> {
+    let status = response.status();
+    let text = response.text().await.context("reading the reply")?;
+    if !status.is_success() {
+        bail!("the endpoint answered {status}: {}", reason(&text));
+    }
+    Ok(text.into_bytes())
+}
+
+/// The provider's message out of an error body: `{"error":{"message":…}}`,
+/// `{"error":"…"}` and `{"detail":…}` all appear in the wild.
+fn reason(body: &str) -> String {
+    let body = body.trim();
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(body) {
+        let message = value
+            .get("error")
+            .and_then(|error| error.get("message").or(Some(error)))
+            .and_then(serde_json::Value::as_str)
+            .or_else(|| value.get("message").and_then(serde_json::Value::as_str))
+            .or_else(|| value.get("detail").and_then(serde_json::Value::as_str));
+        if let Some(message) = message.map(str::trim).filter(|text| !text.is_empty()) {
+            return message.to_owned();
+        }
+    }
+    if body.is_empty() {
+        "no detail".to_owned()
+    } else {
+        body.chars().take(200).collect()
+    }
+}
+
+/// The extension the bytes deserve. Image models hand back JPEG and WebP
+/// through an endpoint named for PNG, and a file named `.png` that holds a
+/// JPEG will not open.
+pub fn extension(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "png"
+    } else if bytes.starts_with(b"\xff\xd8\xff") {
+        "jpg"
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP".as_slice()) {
+        "webp"
+    } else if bytes.starts_with(b"GIF8") {
+        "gif"
+    } else {
+        "png"
+    }
+}
+
+/// The file name an image is saved under: `image-<stamp>.<ext>`, with a counter
 /// so a second run in the same second never overwrites the first.
-pub fn file_name(dir: &std::path::Path, stamp: &str) -> String {
-    let mut candidate = format!("image-{stamp}.png");
+pub fn file_name(dir: &std::path::Path, stamp: &str, extension: &str) -> String {
+    let mut candidate = format!("image-{stamp}.{extension}");
     let mut counter = 1;
     while dir.join(&candidate).exists() {
-        candidate = format!("image-{stamp}-{counter}.png");
+        candidate = format!("image-{stamp}-{counter}.{extension}");
         counter += 1;
     }
     candidate
@@ -167,18 +214,75 @@ mod tests {
     }
 
     #[test]
+    fn an_error_body_yields_the_providers_own_message() {
+        assert_eq!(
+            reason(r#"{"error":{"message":"Modelo de imagen no disponible"}}"#),
+            "Modelo de imagen no disponible"
+        );
+        assert_eq!(reason(r#"{"error":"invalid api key"}"#), "invalid api key");
+        assert_eq!(reason(r#"{"detail":"not found"}"#), "not found");
+        assert_eq!(reason("upstream exploded"), "upstream exploded");
+        assert_eq!(reason("  "), "no detail");
+    }
+
+    /// A rejected request must say why, not just "400 Bad Request".
+    #[tokio::test]
+    async fn a_rejected_request_carries_the_provider_reason() {
+        use std::io::{Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut request = vec![0u8; 8192];
+            let _ = stream.read(&mut request);
+            let body = r#"{"error":{"message":"Modelo de imagen no disponible"}}"#;
+            let reply = format!(
+                "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(reply.as_bytes()).expect("write reply");
+        });
+
+        let error = generate(
+            &url_for(&format!("http://127.0.0.1:{port}/v1")),
+            AuthKind::None,
+            None,
+            "gpt-image-1",
+            "a red bicycle",
+        )
+        .await
+        .expect_err("rejected request");
+        let text = format!("{error:#}");
+        assert!(text.contains("400"), "{text}");
+        assert!(text.contains("Modelo de imagen no disponible"), "{text}");
+        server.join().expect("server thread");
+    }
+
+    #[test]
     fn a_saved_image_never_overwrites_another() {
         let dir = crate::temp::unique_dir("yopes-generate-name");
         assert_eq!(
-            file_name(&dir, "20261125-120000"),
+            file_name(&dir, "20261125-120000", "png"),
             "image-20261125-120000.png"
         );
         std::fs::write(dir.join("image-20261125-120000.png"), b"x").unwrap();
         assert_eq!(
-            file_name(&dir, "20261125-120000"),
+            file_name(&dir, "20261125-120000", "png"),
             "image-20261125-120000-1.png"
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_extension_follows_the_bytes_not_the_endpoint() {
+        assert_eq!(extension(b"\x89PNG\r\n\x1a\nrest"), "png");
+        assert_eq!(extension(b"\xff\xd8\xff\xe0rest"), "jpg");
+        assert_eq!(extension(b"RIFF\x00\x00\x00\x00WEBPVP8 "), "webp");
+        assert_eq!(extension(b"GIF89a"), "gif");
+        // An unknown shape keeps the historical name.
+        assert_eq!(extension(b"??"), "png");
     }
 
     /// The whole call against a local stand-in for an image endpoint: the URL,
@@ -205,7 +309,7 @@ mod tests {
         });
 
         let bytes = generate(
-            &format!("http://127.0.0.1:{port}/v1"),
+            &url_for(&format!("http://127.0.0.1:{port}/v1")),
             AuthKind::None,
             None,
             "some-image-model",

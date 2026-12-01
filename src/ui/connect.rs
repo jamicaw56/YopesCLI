@@ -9,9 +9,9 @@ const MAX_CONNECT_ROWS: usize = 9;
 /// Inner rows the box needs at a given stage, borders excluded.
 fn inner_rows(connect: &ConnectState, app: &App) -> u16 {
     if connect.stage == ConnectStage::AddProvider {
-        // Three fields at two rows each, the defaults line, the button, the
+        // Five fields at two rows each, the defaults line, the button, the
         // error/hint line. `field_at_mouse` maps clicks onto exactly these.
-        return 9;
+        return 13;
     }
     let list = if connect.loading {
         1
@@ -161,7 +161,7 @@ fn current_connection(app: &App) -> Option<String> {
 /// The add-provider form, laid out to the row map `field_at_mouse` clicks on:
 /// two rows per field, the button below them, the hint on the last row.
 fn draw_add_provider_form(frame: &mut Frame, connect: &ConnectState, inner: Rect) {
-    if inner.width < 30 || inner.height < 9 {
+    if inner.width < 30 || inner.height < 2 {
         return;
     }
     let active = connect.add_provider_field;
@@ -203,7 +203,7 @@ fn draw_add_provider_form(frame: &mut Frame, connect: &ConnectState, inner: Rect
         vec![label_line, Line::from(spans)]
     };
 
-    let mut lines = Vec::with_capacity(9);
+    let mut lines = Vec::with_capacity(13);
     lines.extend(field(
         "1",
         "Provider name",
@@ -212,21 +212,70 @@ fn draw_add_provider_form(frame: &mut Frame, connect: &ConnectState, inner: Rect
     ));
     lines.extend(field(
         "2",
-        "Completion URL",
+        "API URL",
         &connect.custom_endpoint,
         AddProviderField::CompletionUrl,
     ));
-    lines.extend(field(
+    let selector = |number: &str, label: &str, value: &str, field: AddProviderField| {
+        let on = active == field;
+        vec![
+            Line::from(vec![
+                Span::styled(format!("{number}  "), Style::default().fg(dim())),
+                Span::styled(
+                    label.to_owned(),
+                    Style::default().fg(if on { accent() } else { muted() }),
+                ),
+            ]),
+            Line::styled(
+                truncate(
+                    &format!("   ‹ {value} ›{}", if on { "  ←/→" } else { "" }),
+                    width,
+                ),
+                Style::default()
+                    .fg(if on { accent() } else { text() })
+                    .add_modifier(if on {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::empty()
+                    }),
+            ),
+        ]
+    };
+    let protocol = format!(
+        "{} · {}",
+        connect.custom_protocol.label(),
+        match connect.custom_protocol {
+            crate::config::Protocol::ChatCompletions | crate::config::Protocol::Responses =>
+                "OpenAI",
+            crate::config::Protocol::Messages => "Anthropic",
+            crate::config::Protocol::Gemini => "Gemini",
+        }
+    );
+    lines.extend(selector(
         "3",
-        "API key / token",
-        &connect.custom_token,
+        "Protocol",
+        &protocol,
+        AddProviderField::Protocol,
+    ));
+    lines.extend(selector(
+        "4",
+        "Authentication",
+        connect.custom_auth.selector_label(),
+        AddProviderField::Authentication,
+    ));
+    let masked = "•".repeat(connect.custom_token.chars().count().min(64));
+    lines.extend(field(
+        "5",
+        if connect.custom_auth.requires_token() {
+            "API key / token"
+        } else {
+            "API key / token (not sent)"
+        },
+        &masked,
         AddProviderField::Token,
     ));
     lines.push(Line::styled(
-        truncate(
-            "defaults · Bearer · models come from <endpoint>/models",
-            width,
-        ),
+        truncate("models are fetched from the API's models endpoint", width),
         Style::default().fg(dim()),
     ));
     let done_active = active == AddProviderField::Done;
@@ -249,7 +298,7 @@ fn draw_add_provider_form(frame: &mut Frame, connect: &ConnectState, inner: Rect
         Span::styled(" ".repeat(pad), Style::default()),
     ]));
     let footer = connect.error.as_deref().map_or_else(
-        || "tab next · enter continue · esc cancel".to_owned(),
+        || "tab next · ←/→ select · enter continue · esc cancel".to_owned(),
         |error| format!("✗ {error}"),
     );
     lines.push(Line::styled(
@@ -260,7 +309,16 @@ fn draw_add_provider_form(frame: &mut Frame, connect: &ConnectState, inner: Rect
             Style::default().fg(muted())
         },
     ));
-    frame.render_widget(Paragraph::new(lines), inner);
+    let active_row = if active == AddProviderField::Done {
+        11
+    } else {
+        active as u16 * 2
+    };
+    let scroll = (active_row + 2)
+        .saturating_sub(inner.height)
+        .min(13u16.saturating_sub(inner.height));
+    connect.add_provider_scroll.set(scroll);
+    frame.render_widget(Paragraph::new(lines).scroll((scroll, 0)), inner);
 }
 
 /// Two columns for the badge, whatever glyph lands in it: a terminal that
@@ -427,7 +485,7 @@ pub(super) fn draw_connect_hint(frame: &mut Frame, connect: &ConnectState, area:
                 .to_owned()
         }
         ConnectStage::AddProvider => {
-            "tab switch box · ←/→ auth · enter submit · esc close".to_owned()
+            "tab next · shift+tab back · ←/→ select · enter continue · esc close".to_owned()
         }
         ConnectStage::RenameProvider => "enter rename · esc back".to_owned(),
         ConnectStage::Models => {
@@ -475,4 +533,94 @@ pub(super) fn draw_connect_hint(frame: &mut Frame, connect: &ConnectState, area:
         hint = next;
     }
     frame.render_widget(Paragraph::new(hint).style(Style::default().fg(dim())), area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{AuthKind, Protocol};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::{Terminal, backend::TestBackend};
+
+    fn scene(width: u16, height: u16, active: AddProviderField) -> (String, App) {
+        let mut app = crate::app::test_app();
+        app.begin_connect();
+        let connect = app.connect_state_mut().unwrap();
+        connect.stage = ConnectStage::AddProvider;
+        connect.custom_name = "Example API".to_owned();
+        connect.custom_endpoint = "https://example.test/v1".to_owned();
+        connect.custom_protocol = Protocol::Responses;
+        connect.custom_auth = AuthKind::XApiKey;
+        connect.custom_token = "secret-never-on-screen".to_owned();
+        connect.add_provider_field = active;
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let text = (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        (text, app)
+    }
+
+    #[test]
+    fn add_provider_displays_separate_selectors_and_masks_tokens() {
+        for (width, height) in [(120, 32), (86, 24)] {
+            let (screen, _) = scene(width, height, AddProviderField::Protocol);
+            for label in [
+                "Protocol",
+                "Responses · OpenAI",
+                "Authentication",
+                "x-api-key",
+            ] {
+                assert!(
+                    screen.contains(label),
+                    "missing {label} at {width}x{height}:\n{screen}"
+                );
+            }
+            assert!(!screen.contains("secret-never-on-screen"));
+            assert!(screen.contains('•'));
+            assert!(screen.contains("←/→"));
+        }
+    }
+
+    #[test]
+    fn short_form_scrolls_to_focus_and_mouse_mapping_stays_in_sync() {
+        for active in [
+            AddProviderField::Protocol,
+            AddProviderField::Authentication,
+            AddProviderField::Token,
+            AddProviderField::Done,
+        ] {
+            let (screen, mut app) = scene(80, 18, active);
+            let label = match active {
+                AddProviderField::Protocol => "Responses · OpenAI",
+                AddProviderField::Authentication => "x-api-key",
+                AddProviderField::Token => "API key / token",
+                _ => "Connect",
+            };
+            assert!(
+                screen.contains(label),
+                "focus not visible: {label}\n{screen}"
+            );
+            let connect = app.connect_state().unwrap();
+            let inner = connect.popup_inner.get();
+            let offset = if active == AddProviderField::Done {
+                11
+            } else {
+                active as u16 * 2
+            };
+            let row = inner.y + offset - connect.add_provider_scroll.get();
+            assert!(row < inner.bottom());
+            assert_eq!(connect.field_at_mouse(inner.x, row), Some(active));
+            app.handle_connect_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+            assert_eq!(app.connect_state().unwrap().stage, ConnectStage::Providers);
+        }
+    }
 }

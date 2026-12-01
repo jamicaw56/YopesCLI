@@ -223,6 +223,7 @@ fn strip_thought_signatures(value: &mut serde_json::Value) {
         for call in calls {
             if let Some(object) = call.as_object_mut() {
                 object.remove("thought_signature");
+                object.remove("responses_context");
             }
         }
     }

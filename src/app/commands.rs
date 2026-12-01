@@ -8,7 +8,8 @@
 pub(crate) const EFFORT_CHOICES: &str = "Usage: /set effort off|none|low|medium|high|xhigh";
 
 /// The keys `/set` accepts, so an unknown one can list them.
-pub(crate) const SET_KEYS: &str = "tools, theme, weather, system, compact, effort, discord, music";
+pub(crate) const SET_KEYS: &str =
+    "tools, theme, weather, system, compact, effort, discord, music, image-endpoint";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CommandSpec {
@@ -202,6 +203,17 @@ fn argument_words(command: &str, words: &[&str]) -> Vec<(String, &'static str)> 
                 "discord",
                 "Discord Rich Presence: on with the shared application",
             ),
+            (
+                "image-endpoint",
+                "Endpoint /generate posts to, when it is not the provider's own",
+            ),
+        ]),
+        ("/set", ["image-endpoint"]) => list(&[
+            (
+                "default",
+                "The connected provider's <base>/images/generations",
+            ),
+            ("<url>", "Full URL of the image API, http:// or https://"),
         ]),
         ("/set", ["tools"]) => list(&[
             ("on", "Edits run automatically; risky commands ask"),
@@ -420,7 +432,14 @@ mod tests {
         assert_eq!(
             labels("/set "),
             vec![
-                "tools", "theme", "weather", "system", "compact", "effort", "discord"
+                "tools",
+                "theme",
+                "weather",
+                "system",
+                "compact",
+                "effort",
+                "discord",
+                "image-endpoint"
             ]
         );
         assert_eq!(labels("/set t"), vec!["tools", "theme"]);

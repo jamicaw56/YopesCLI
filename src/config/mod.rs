@@ -28,9 +28,9 @@ pub(crate) use saved::{
     last_seen_version, load_connected_providers, load_custom_providers, load_discord_client_id,
     load_endpoint_models, load_endpoint_secret, load_weather, rename_custom_provider,
     save_auto_compact, save_connection, save_diff_sides, save_discord_client_id,
-    save_endpoint_secret, save_last_seen_version, save_model, save_music, save_permission,
-    save_reasoning_effort, save_system_prompt, save_theme, save_weather, update_endpoint_models,
-    update_model_context_window,
+    save_endpoint_secret, save_image_url, save_last_seen_version, save_model, save_music,
+    save_permission, save_reasoning_effort, save_system_prompt, save_theme, save_weather,
+    update_endpoint_models, update_model_context_window,
 };
 
 const CONFIG_VERSION: u32 = 1;
@@ -80,6 +80,80 @@ impl ProviderKind {
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+pub enum Protocol {
+    #[default]
+    ChatCompletions,
+    Responses,
+    Messages,
+    Gemini,
+}
+
+impl Protocol {
+    pub const ALL: [Self; 4] = [
+        Self::ChatCompletions,
+        Self::Responses,
+        Self::Messages,
+        Self::Gemini,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ChatCompletions => "Chat Completions",
+            Self::Responses => "Responses",
+            Self::Messages => "Messages",
+            Self::Gemini => "Gemini API",
+        }
+    }
+
+    pub const fn for_provider(provider: ProviderKind) -> Self {
+        match provider {
+            ProviderKind::Anthropic => Self::Messages,
+            ProviderKind::Gemini => Self::Gemini,
+            _ => Self::ChatCompletions,
+        }
+    }
+
+    pub fn cycle(self, forward: bool) -> Self {
+        let index = Self::ALL
+            .iter()
+            .position(|&protocol| protocol == self)
+            .unwrap_or(0);
+        Self::ALL[(index + if forward { 1 } else { 3 }) % 4]
+    }
+
+    /// Derive a models URL from either a base URL or a full generation URL.
+    /// Query parameters (e.g. proxy routing keys) survive the path change.
+    pub fn models_url(self, endpoint: &str) -> String {
+        let Ok(mut url) = reqwest::Url::parse(endpoint.trim()) else {
+            return format!("{}/models", endpoint.trim_end_matches('/'));
+        };
+        let path = url.path().trim_end_matches('/');
+        let base = if self == Self::Gemini && path.contains("/models/") {
+            path.split_once("/models/").map_or(path, |(base, _)| base)
+        } else {
+            ["/chat/completions", "/responses", "/messages"]
+                .iter()
+                .find_map(|suffix| path.strip_suffix(suffix))
+                .unwrap_or(path)
+        };
+        let path = format!("{base}/models");
+        url.set_path(&path);
+        // `alt=sse` describes generation, not the models list.
+        let query = url
+            .query_pairs()
+            .filter(|(key, _)| key != "alt")
+            .map(|(key, value)| (key.into_owned(), value.into_owned()))
+            .collect::<Vec<_>>();
+        url.set_query(None);
+        if !query.is_empty() {
+            url.query_pairs_mut().extend_pairs(query);
+        }
+        url.to_string()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum AuthKind {
     #[default]
     Bearer,
@@ -89,6 +163,22 @@ pub enum AuthKind {
 }
 
 impl AuthKind {
+    pub const fn selector_label(self) -> &'static str {
+        match self {
+            Self::Bearer | Self::Jwt => "Bearer",
+            Self::XApiKey => "x-api-key",
+            Self::None => "No auth",
+        }
+    }
+
+    pub const fn cycle(self, forward: bool) -> Self {
+        match (self, forward) {
+            (Self::Bearer | Self::Jwt, true) | (Self::None, false) => Self::XApiKey,
+            (Self::XApiKey, true) | (Self::Bearer | Self::Jwt, false) => Self::None,
+            _ => Self::Bearer,
+        }
+    }
+
     pub const fn label(self) -> &'static str {
         match self {
             Self::Bearer => "Bearer token",
@@ -147,6 +237,8 @@ pub struct CustomProvider {
     pub name: String,
     pub base_url: String,
     pub auth: AuthKind,
+    #[serde(default)]
+    pub protocol: Protocol,
     pub models: Vec<SavedModel>,
     /// Where to fetch the provider's model list; defaults to `<base>/models`.
     pub models_url: Option<String>,
@@ -161,6 +253,8 @@ pub struct CustomProvider {
 /// to another provider.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SavedProvider {
+    #[serde(default)]
+    pub protocol: Option<Protocol>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_id: Option<String>,
     #[serde(default)]
@@ -178,6 +272,7 @@ pub struct SavedProvider {
 /// A connected provider, for the interface to show what is already set up.
 #[derive(Clone, Debug)]
 pub struct ConnectedProvider {
+    pub protocol: Protocol,
     pub base_url: String,
     pub provider_id: Option<String>,
     pub provider_kind: ProviderKind,
@@ -190,6 +285,7 @@ pub struct ConnectedProvider {
 }
 
 pub struct Config {
+    pub protocol: Protocol,
     pub provider: ProviderKind,
     pub provider_label: String,
     pub model: String,
@@ -218,9 +314,13 @@ pub struct Config {
     pub diff_sides: Option<bool>,
     /// Whether the built-in yt-dlp music player sidebar is enabled.
     pub music: bool,
+    /// Endpoint `/generate` calls, when it is not the default
+    /// `<base>/images/generations` of the connected provider.
+    pub image_url: Option<String>,
 }
 
 pub struct Connection {
+    pub protocol: Protocol,
     pub provider: ProviderKind,
     pub provider_name: String,
     pub model: String,
@@ -452,6 +552,14 @@ impl Config {
 
         Ok(Self {
             provider,
+            protocol: saved_for_provider.map_or_else(
+                || Protocol::for_provider(provider),
+                |saved| {
+                    saved
+                        .protocol
+                        .unwrap_or_else(|| Protocol::for_provider(provider))
+                },
+            ),
             provider_label,
             model,
             base_url,
@@ -475,6 +583,7 @@ impl Config {
             permission: saved.as_ref().and_then(|saved| saved.permission.clone()),
             diff_sides: saved.as_ref().and_then(|saved| saved.diff_sides),
             music: saved.as_ref().is_some_and(|saved| saved.music),
+            image_url: saved.as_ref().and_then(|saved| saved.image_url.clone()),
         })
     }
 }

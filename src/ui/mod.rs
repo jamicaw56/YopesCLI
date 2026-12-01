@@ -546,8 +546,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
     constraints.push(Constraint::Length(1));
     constraints.push(Constraint::Length(composer_height));
-    constraints.push(Constraint::Length(1));
-    constraints.push(Constraint::Length(1));
+    // The footer band: a hairline rule plus the status row.
+    constraints.push(Constraint::Length(2));
 
     let chunks = Layout::default()
         .direction(Direction::Vertical)

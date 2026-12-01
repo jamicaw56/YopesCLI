@@ -14,7 +14,7 @@ impl App {
         let request = request.trim();
         if request.is_empty() {
             self.info(format!(
-                "Usage: /generate <prompt> · model {} · saved as image-<stamp>.png in the workspace",
+                "Usage: /generate <prompt> · model {} · saved as image-<stamp>.<ext> in the workspace",
                 crate::image_api::DEFAULT_MODEL
             ));
             return Action::None;
@@ -37,10 +37,24 @@ impl App {
             return Action::None;
         }
         let base_url = self.backend.base_url().trim().to_owned();
-        if base_url.is_empty() {
-            self.error("Connect a provider first: /generate needs an endpoint.");
-            return Action::None;
-        }
+        let endpoint = match self
+            .backend
+            .image_url()
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+        {
+            Some(url) => url.to_owned(),
+            None => {
+                if base_url.is_empty() {
+                    self.error(
+                        "Connect a provider first: /generate needs an endpoint, or \
+                         /set image-endpoint <url>",
+                    );
+                    return Action::None;
+                }
+                crate::image_api::url_for(&base_url)
+            }
+        };
         if self.generating_image {
             self.info("An image request is already running.");
             return Action::None;
@@ -48,12 +62,64 @@ impl App {
         self.generating_image = true;
         self.info(format!("Generating an image with {model}…"));
         Action::GenerateImage {
-            base_url,
+            endpoint,
             auth: self.backend.auth(),
             key: self.backend.api_key().map(str::to_owned),
             model,
             prompt,
         }
+    }
+
+    /// `/set image-endpoint [url]`: where `/generate` sends its request.
+    /// With no URL it shows the current one; `off`/`default` goes back to the
+    /// connected provider's `<base>/images/generations`.
+    pub(crate) fn set_image_endpoint(&mut self, value: &str) {
+        let value = value.trim();
+        let fallback = {
+            let base = self.backend.base_url().trim();
+            if base.is_empty() {
+                "<base>/images/generations".to_owned()
+            } else {
+                crate::image_api::url_for(base)
+            }
+        };
+        if value.is_empty() {
+            match self.backend.image_url() {
+                Some(url) => self.info(format!(
+                    "Image endpoint: {url} · /set image-endpoint default restores {fallback}"
+                )),
+                None => self.info(format!(
+                    "Image endpoint: {fallback} · /set image-endpoint <url> to change it"
+                )),
+            }
+            return;
+        }
+        if matches!(
+            value.to_ascii_lowercase().as_str(),
+            "off" | "default" | "none"
+        ) {
+            if let Err(error) = crate::config::save_image_url(&self.config_path, None) {
+                self.error(format!("Could not save the image endpoint: {error:#}"));
+                return;
+            }
+            self.backend.set_image_url(None);
+            self.info(format!("Image endpoint: {fallback}"));
+            return;
+        }
+        if !value.starts_with("http://") && !value.starts_with("https://") {
+            self.error(
+                "Image endpoint: give a full URL, http:// or https:// · \
+                 /set image-endpoint default restores the provider's own",
+            );
+            return;
+        }
+        if let Err(error) = crate::config::save_image_url(&self.config_path, Some(value.to_owned()))
+        {
+            self.error(format!("Could not save the image endpoint: {error:#}"));
+            return;
+        }
+        self.backend.set_image_url(Some(value.to_owned()));
+        self.info(format!("Image endpoint: {value}"));
     }
 
     /// The image came back: write it beside the code and say where.
@@ -68,7 +134,8 @@ impl App {
         };
         let dir = self.working_dir().to_path_buf();
         let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
-        let name = crate::image_api::file_name(&dir, &stamp);
+        let extension = crate::image_api::extension(&bytes);
+        let name = crate::image_api::file_name(&dir, &stamp, extension);
         let path = dir.join(&name);
         match std::fs::write(&path, &bytes) {
             Ok(()) => self.info(format!(
@@ -98,14 +165,17 @@ mod tests {
         let mut app = crate::app::test_app();
         match app.command("/generate a red bicycle") {
             Action::GenerateImage {
-                base_url,
+                endpoint,
                 model,
                 prompt,
                 ..
             } => {
                 assert_eq!(model, crate::image_api::DEFAULT_MODEL);
                 assert_eq!(prompt, "a red bicycle");
-                assert!(base_url.contains("://"), "{base_url}");
+                assert_eq!(
+                    endpoint, "https://api.openai.com/v1/images/generations",
+                    "{endpoint}"
+                );
             }
             _ => panic!("no image request"),
         }
@@ -117,6 +187,53 @@ mod tests {
                 .as_ref()
                 .is_some_and(|notice| notice.message.contains("already running"))
         );
+    }
+
+    #[test]
+    fn the_image_endpoint_can_be_changed_and_put_back() {
+        let dir = crate::temp::unique_dir("yopes-generate-endpoint");
+        let mut app = crate::app::test_app();
+        app.config_path = dir.join("config.json");
+
+        app.command("/set image-endpoint https://images.example.com/v1/generate");
+        assert_eq!(
+            app.backend.image_url(),
+            Some("https://images.example.com/v1/generate")
+        );
+        let saved = std::fs::read_to_string(dir.join("config.json")).expect("config file");
+        assert!(
+            saved.contains("https://images.example.com/v1/generate"),
+            "{saved}"
+        );
+
+        match app.command("/generate a red bicycle") {
+            Action::GenerateImage { endpoint, .. } => {
+                assert_eq!(endpoint, "https://images.example.com/v1/generate");
+            }
+            _ => panic!("no image request"),
+        }
+
+        // `/set image-endpoint default` goes back to the provider's own URL.
+        app.command("/set image-endpoint default");
+        assert_eq!(app.backend.image_url(), None);
+        // The first request is still "in flight" in this test.
+        app.generating_image = false;
+        match app.command("/generate a red bicycle") {
+            Action::GenerateImage { endpoint, .. } => {
+                assert_eq!(endpoint, "https://api.openai.com/v1/images/generations");
+            }
+            _ => panic!("no image request"),
+        }
+
+        // Anything that is not a URL is refused, and the setting stays put.
+        app.command("/set image-endpoint images.example.com/generate");
+        assert_eq!(app.backend.image_url(), None);
+        assert!(
+            app.notice
+                .as_ref()
+                .is_some_and(|notice| notice.message.contains("full URL"))
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

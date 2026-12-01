@@ -2,7 +2,7 @@
 //! helpers every handler reaches for.
 use ratatui::layout::Rect;
 
-use crate::config::{self, AuthKind, SavedModel};
+use crate::config::{self, AuthKind, Protocol, SavedModel};
 pub const CUSTOM_PROVIDER_ID: &str = "custom";
 /// Prefix of every reserved action row id: never a real model id.
 pub(super) const ACTION_ID_PREFIX: &str = "__action:";
@@ -35,8 +35,10 @@ pub(super) const CUSTOM_CONTEXT_WINDOW_ID: &str = "__action:custom-context__";
 pub enum AddProviderField {
     Name = 0,
     CompletionUrl = 1,
-    Token = 2,
-    Done = 3,
+    Protocol = 2,
+    Authentication = 3,
+    Token = 4,
+    Done = 5,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -94,7 +96,7 @@ impl ConnectStage {
             Self::CustomModels => "pick a saved model",
             Self::Password => "set a passphrase",
             Self::Unlock => "unlock the stored key",
-            Self::AddProvider => "3 fields · models come from the endpoint",
+            Self::AddProvider => "tab focus · ←/→ protocol or auth",
             Self::RenameProvider => "rename the provider",
         }
     }
@@ -211,7 +213,7 @@ pub struct ConnectState {
     pub(crate) custom_endpoint: String,
     pub(crate) custom_models_url: String,
     pub(crate) custom_auth: AuthKind,
-    pub(crate) custom_auth_explicit: bool,
+    pub(crate) custom_protocol: Protocol,
     pub(crate) custom_token: String,
     /// The token was edited during this visit, so it needs saving again.
     pub(crate) custom_token_dirty: bool,
@@ -223,6 +225,7 @@ pub struct ConnectState {
     pub(crate) context_row: usize,
     pub(crate) add_provider_field: AddProviderField,
     pub(crate) popup_inner: std::cell::Cell<Rect>,
+    pub(crate) add_provider_scroll: std::cell::Cell<u16>,
     pub(crate) list_area: std::cell::Cell<Rect>,
     /// The key already stored for the endpoint being connected, if any.
     pub(crate) stored_secret: Option<config::StoredSecret>,
@@ -254,7 +257,7 @@ impl ConnectState {
             custom_endpoint: String::new(),
             custom_models_url: String::new(),
             custom_auth: AuthKind::Bearer,
-            custom_auth_explicit: false,
+            custom_protocol: Protocol::ChatCompletions,
             custom_token: String::new(),
             custom_token_dirty: false,
             custom_models: Vec::new(),
@@ -264,6 +267,7 @@ impl ConnectState {
             context_row: 0,
             add_provider_field: AddProviderField::Name,
             popup_inner: std::cell::Cell::new(Rect::default()),
+            add_provider_scroll: std::cell::Cell::new(0),
             list_area: std::cell::Cell::new(Rect::default()),
             stored_secret: None,
             unlock_endpoint: String::new(),
@@ -604,12 +608,14 @@ impl ConnectState {
         if row < inner.y || row >= inner.y.saturating_add(inner.height) {
             return None;
         }
-        let rel_y = row.saturating_sub(inner.y);
+        let rel_y = row.saturating_sub(inner.y) + self.add_provider_scroll.get();
         match rel_y {
             0 | 1 => Some(AddProviderField::Name),
             2 | 3 => Some(AddProviderField::CompletionUrl),
-            4 | 5 => Some(AddProviderField::Token),
-            7 | 8 => Some(AddProviderField::Done),
+            4 | 5 => Some(AddProviderField::Protocol),
+            6 | 7 => Some(AddProviderField::Authentication),
+            8 | 9 => Some(AddProviderField::Token),
+            11 | 12 => Some(AddProviderField::Done),
             _ => None,
         }
     }
@@ -690,6 +696,7 @@ impl ConnectState {
         match self.add_provider_field {
             AddProviderField::Name => Some(&mut self.custom_name),
             AddProviderField::CompletionUrl => Some(&mut self.custom_endpoint),
+            AddProviderField::Protocol | AddProviderField::Authentication => None,
             AddProviderField::Token => Some(&mut self.custom_token),
             AddProviderField::Done => None,
         }
@@ -829,6 +836,7 @@ mod tests {
             name: name.to_owned(),
             base_url: base_url.to_owned(),
             auth: crate::config::AuthKind::Bearer,
+            protocol: crate::config::Protocol::ChatCompletions,
             models: Vec::new(),
             models_url: None,
             token: None,
@@ -959,6 +967,7 @@ mod tests {
             name: "Custom".to_owned(),
             base_url: "https://example.test/v1".to_owned(),
             auth: AuthKind::Bearer,
+            protocol: crate::config::Protocol::ChatCompletions,
             models: Vec::new(),
             models_url: None,
             token: None,
@@ -1058,9 +1067,23 @@ mod tests {
         );
         assert_eq!(
             connect.field_at_mouse(20, 14),
+            Some(AddProviderField::Protocol)
+        );
+        assert_eq!(
+            connect.field_at_mouse(20, 16),
+            Some(AddProviderField::Authentication)
+        );
+        assert_eq!(
+            connect.field_at_mouse(20, 18),
             Some(AddProviderField::Token)
         );
-        assert_eq!(connect.field_at_mouse(15, 17), Some(AddProviderField::Done));
+        assert_eq!(connect.field_at_mouse(15, 21), Some(AddProviderField::Done));
+        connect.add_provider_scroll.set(4);
+        assert_eq!(
+            connect.field_at_mouse(15, 10),
+            Some(AddProviderField::Protocol)
+        );
+        connect.add_provider_scroll.set(0);
 
         connect.add_provider_field = AddProviderField::Name;
         connect

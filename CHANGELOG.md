@@ -34,7 +34,8 @@ All notable changes to YopesCLI are recorded here. The format follows
 - Project MCP config in `.mcp.json` at the launch directory, read after `~/.yopes/mcp.json`, so a project server of the same name replaces the global one.
 - `/mcp` lists every server with its state, transport and scope; `/mcp reload` re-reads both config files and restarts them.
 - MCP servers that declare resources get `mcp__<server>__list_resources` and `mcp__<server>__read_resource`, and their tool lists follow `nextCursor` and `notifications/tools/list_changed`.
-- `/generate <prompt>` (or `/generate --model <id> <prompt>`) asks an image model on the active endpoint and saves the PNG in the workspace as `image-<stamp>.png`, never overwriting an earlier one.
+- `/generate <prompt>` (or `/generate --model <id> <prompt>`) asks an image model on the active endpoint and saves the image in the workspace as `image-<stamp>.<ext>` (`png`, `jpg`, `webp` or `gif` by the bytes), never overwriting an earlier one; a refused request reports the provider's own message instead of a bare 400.
+- `/set image-endpoint <url>` points `/generate` at an image API that is not the provider's `<base>/images/generations` (an OpenRouter key serving `google/gemini-3.1-flash-lite-image`, say); the URL is saved in `~/.yopes/config.json` as `image_url`, `/set image-endpoint default` restores the provider's own, and `/set` with no key shows which one is in use.
 - `/stats` shows what every run on this machine has spent: totals, requests and active days from `~/.yopes/usage.json`, with a 13-week heatmap and the five busiest days; Esc closes it.
 - Done and needs-approval pings: the terminal bell plus a Windows toast, fired when a turn finishes and when the approval panel opens.
 - `assets/icon-512.png` (plus 128/256/1024 and `icon.ico`): the blue pixel-Y mark, drawn on a 16×16 grid so it stays sharp at every size. Uploaded once to the shared Discord application as `yopes_logo`.
