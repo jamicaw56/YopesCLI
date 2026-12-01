@@ -279,6 +279,9 @@ async fn run() -> Result<()> {
         // at a fixed cadence while user input still gets an immediate frame.
         // A headless run has no terminal, so it draws nothing at all.
         if let Some(guard) = terminal.as_mut() {
+            // The window title is cosmetic: a failed write is retried on the
+            // next pass instead of ending the session.
+            let _ = guard.sync_title(&app.session.title);
             if redraw_now
                 || (redraw_streamed && last_draw.elapsed().as_millis() >= STREAM_REDRAW_MILLIS)
             {
