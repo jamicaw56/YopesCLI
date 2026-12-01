@@ -565,8 +565,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     // Narrower terminals keep the sidebar: its rows and badge truncate to
     // the box instead of the panel vanishing.
     let show_agents = app.any_subagent_running() && area.width >= SIDEBAR_MIN_WIDTH;
-    let show_music =
-        app.music_enabled && app.music.open && area.width >= MUSIC_SIDEBAR_MIN_WIDTH;
+    let show_music = app.music_enabled && app.music.open && area.width >= MUSIC_SIDEBAR_MIN_WIDTH;
     let transcript_area = if show_agents || show_music {
         let width = if show_music {
             MUSIC_SIDEBAR_WIDTH.max(SIDEBAR_WIDTH)

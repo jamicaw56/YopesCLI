@@ -107,7 +107,10 @@ pub(super) fn draw_music_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
     };
 
     let info_lines = [
-        (line0, Style::default().fg(text()).add_modifier(Modifier::BOLD)),
+        (
+            line0,
+            Style::default().fg(text()).add_modifier(Modifier::BOLD),
+        ),
         (
             line1,
             if matches!(app.music.state, PlaybackState::Error(_)) {
@@ -188,7 +191,10 @@ pub(super) fn draw_music_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
             }
             let w = UnicodeWidthStr::width(*label) as u16;
             app.music.button_hits.push((ctrl_y, x, x + w, *btn));
-            spans.push(Span::styled((*label).to_owned(), Style::default().fg(*color)));
+            spans.push(Span::styled(
+                (*label).to_owned(),
+                Style::default().fg(*color),
+            ));
             x += w;
             if idx == 3 {
                 let vw = vol_pct.len() as u16;

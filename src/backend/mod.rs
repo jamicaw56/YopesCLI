@@ -346,17 +346,17 @@ impl Backend {
         self.models = models;
     }
 
-    /// Fall back to the built-in free DeepSeek model when no API is connected.
-    pub fn configure_free(&mut self) {
-        self.configure(
-            ProviderKind::OpenAi,
-            crate::config::FREE_PROVIDER_LABEL.to_owned(),
-            crate::config::FREE_MODEL_ID.to_owned(),
-            crate::config::FREE_BASE_URL.to_owned(),
-            Some(crate::config::FREE_API_KEY.to_owned()),
-            AuthKind::Bearer,
-            vec![crate::config::free_saved_model()],
-        );
+    /// Forget the live connection: no provider, model or key, so the interface
+    /// asks the user to connect one before the next turn.
+    pub fn reset_connection(&mut self) {
+        let default = Self::default();
+        self.provider = default.provider;
+        self.provider_label = default.provider_label;
+        self.model = default.model;
+        self.base_url = default.base_url;
+        self.api_key = default.api_key;
+        self.auth = default.auth;
+        self.models = default.models;
     }
 
     /// One helper request: empty conversation, no tools, and the answer text
@@ -1007,16 +1007,23 @@ mod tests {
     }
 
     #[test]
-    fn configure_free_uses_deepseek_and_displays_auto() {
+    fn reset_connection_leaves_no_provider_behind() {
         let mut backend = super::Backend::default();
-        backend.configure_free();
+        backend.configure(
+            super::ProviderKind::OpenAi,
+            "endpoint".to_owned(),
+            "gpt-4o".to_owned(),
+            "https://api.example.com/v1".to_owned(),
+            Some("sk-test".to_owned()),
+            super::AuthKind::Bearer,
+            Vec::new(),
+        );
         assert!(backend.is_configured());
-        assert_eq!(backend.provider_kind(), super::ProviderKind::OpenAi);
-        assert_eq!(backend.provider_label(), crate::config::FREE_PROVIDER_LABEL);
-        assert_eq!(backend.base_url(), crate::config::FREE_BASE_URL);
-        assert_eq!(backend.api_key(), Some(crate::config::FREE_API_KEY));
-        assert_eq!(backend.model(), crate::config::FREE_MODEL_ID);
-        assert_eq!(backend.model_display(), "Auto");
+        backend.reset_connection();
+        assert!(!backend.is_configured());
+        assert_eq!(backend.model(), "");
+        assert_eq!(backend.base_url(), "");
+        assert_eq!(backend.api_key(), None);
     }
 
     #[test]

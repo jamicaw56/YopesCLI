@@ -326,8 +326,7 @@ fn spawn_audio_thread(event_tx: mpsc::Sender<MusicEvent>) -> mpsc::Sender<AudioC
                             continue;
                         }
                     };
-                    let decode_result =
-                        std::panic::catch_unwind(|| rodio::Decoder::try_from(file));
+                    let decode_result = std::panic::catch_unwind(|| rodio::Decoder::try_from(file));
                     let source = match decode_result {
                         Ok(Ok(src)) => src,
                         Ok(Err(err)) => {
@@ -402,7 +401,10 @@ fn fetch_with_yt_dlp(query: String, tx: mpsc::Sender<MusicEvent>) {
 
     let target = if query.starts_with("http://") || query.starts_with("https://") {
         query.clone()
-    } else if query.starts_with("spotify:") || query.contains("spotify.com") || query.contains("soundcloud.com") {
+    } else if query.starts_with("spotify:")
+        || query.contains("spotify.com")
+        || query.contains("soundcloud.com")
+    {
         query.clone()
     } else {
         format!("ytsearch1:{query}")

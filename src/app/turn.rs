@@ -504,10 +504,6 @@ impl App {
                             || self.backend.provider_kind() == ProviderKind::Unconfigured
                         {
                             self.info("No provider currently connected.");
-                        } else if active_endpoint.trim_end_matches('/') == config::FREE_BASE_URL {
-                            self.info(
-                                "Using the built-in free model (no custom provider connected).",
-                            );
                         } else {
                             self.disconnect_endpoint(&active_endpoint);
                         }
@@ -991,23 +987,27 @@ impl App {
     pub(crate) fn set_compact(&mut self, value: &str) -> Action {
         let value = value.trim().to_ascii_lowercase();
         if value.is_empty() || value == "now" {
+            let keep = self
+                .model_context_window()
+                .map(|window| window / COMPACTION_KEEP_FRAC)
+                .unwrap_or(DEFAULT_CONTEXT_WINDOW / COMPACTION_KEEP_FRAC);
             if !self.backend.is_configured() {
                 self.error("No provider connected. Run /provider connect to get started.");
             } else if self.backend.model().trim().is_empty() {
                 self.error("No model selected. Run /provider models or /provider connect.");
             } else if let Some(split) = self
                 .session
-                .compaction_split(
-                    self.model_context_window()
-                        .map(|w| w / COMPACTION_KEEP_FRAC)
-                        .unwrap_or(DEFAULT_CONTEXT_WINDOW / COMPACTION_KEEP_FRAC),
-                )
+                .compaction_split(keep)
                 .filter(|split| *split > 0)
+                // A manual compaction runs whenever there is an earlier turn
+                // to fold, even when the whole transcript fits the budget.
+                .or_else(|| self.session.forced_compaction_split())
             {
                 return self.begin_compaction(split, 0);
             } else {
                 self.info(format!(
-                    "Nothing to compact · auto compact {} · /set compact on|off|now",
+                    "Nothing to compact: no earlier turn to summarize · auto compact {} · \
+                     /set compact on|off|now",
                     if self.auto_compact { "on" } else { "off" }
                 ));
             }
@@ -1262,9 +1262,10 @@ impl App {
         }
         match config::disconnect_provider(&self.config_path, target) {
             Ok(()) => {
-                // The active connection goes with it, falling back to the free model.
+                // The active connection goes with it: the app is unconfigured
+                // until the user connects another endpoint.
                 if self.backend.base_url().trim_end_matches('/') == target.trim_end_matches('/') {
-                    self.backend.configure_free();
+                    self.backend.reset_connection();
                 }
                 self.custom_providers = config::load_custom_providers(&self.config_path);
                 if let Some(connect) = self.connect.as_mut() {
@@ -1295,7 +1296,7 @@ impl App {
             Ok(()) => {
                 if let Some(target) = target_endpoint {
                     if self.backend.base_url().trim_end_matches('/') == target {
-                        self.backend.configure_free();
+                        self.backend.reset_connection();
                     }
                 }
                 self.custom_providers = config::load_custom_providers(&self.config_path);
@@ -1558,6 +1559,41 @@ pub(crate) mod tests {
         assert!(
             matches!(action, Action::CopyClipboard(ref text) if text.contains("hello")),
             "a short transcript is pasted, not saved"
+        );
+    }
+
+    #[test]
+    fn a_manual_compact_runs_even_when_the_transcript_fits_the_budget() {
+        let mut app = test_app();
+        app.session.messages.push(Message::new(Role::User, "first"));
+        app.session
+            .messages
+            .push(Message::new(Role::Assistant, "one"));
+        app.session
+            .messages
+            .push(Message::new(Role::User, "second"));
+        app.session
+            .messages
+            .push(Message::new(Role::Assistant, "two"));
+        // Two turns of a few tokens: nothing needed compacting, but the user
+        // asked for it, so the older turn is summarized.
+        let action = app.command("/compact");
+        assert!(
+            matches!(action, Action::Start { .. }),
+            "a manual compact runs"
+        );
+        let split = app
+            .active
+            .as_ref()
+            .and_then(|active| active.compacting.as_ref())
+            .map(|compaction| compaction.split)
+            .expect("a compaction request in flight");
+        assert_eq!(split, 2);
+        assert!(
+            app.notice
+                .as_ref()
+                .is_none_or(|notice| !notice.message.contains("Nothing to compact")),
+            "a forced compaction must not refuse"
         );
     }
 

@@ -411,6 +411,21 @@ impl Session {
         split
     }
 
+    /// The boundary a manual `/compact` uses when the whole transcript still
+    /// fits the keep budget: the newest user turn, so everything before it is
+    /// summarized and the request in progress stays live.
+    ///
+    /// `None` when there is no earlier turn to fold, such as a transcript with
+    /// a single request and its answer.
+    pub fn forced_compaction_split(&self) -> Option<usize> {
+        self.messages
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(index, message)| *index > 0 && message.role == Role::User)
+            .map(|(index, _)| index)
+    }
+
     /// The transcript as Markdown, for `/export`: pasteable into another
     /// session or saved to a file. Reasoning is left out, and each tool call
     /// and result folds to one line.
@@ -649,6 +664,25 @@ mod tests {
 
         assert_eq!(session.messages.len(), 1);
         assert_eq!(session.messages[0].content, "write a file");
+    }
+
+    #[test]
+    fn a_forced_split_folds_the_turns_before_the_newest_one() {
+        let mut session = Session::new();
+        // One request and its answer: no earlier turn to fold.
+        session.messages.push(Message::new(Role::User, "only"));
+        session.messages.push(Message::new(Role::Assistant, "hi"));
+        assert_eq!(session.forced_compaction_split(), None);
+
+        session.messages.push(Message::new(Role::User, "next"));
+        session
+            .messages
+            .push(Message::new(Role::Assistant, "there"));
+        assert_eq!(session.forced_compaction_split(), Some(2));
+        // The split is a user boundary, so no tool pair gets cut in half.
+        assert_eq!(session.messages[2].role, Role::User);
+        // A transcript with no messages has nothing to fold either.
+        assert_eq!(Session::new().forced_compaction_split(), None);
     }
 
     #[test]

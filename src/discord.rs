@@ -56,16 +56,29 @@ pub fn presence(app: &App) -> Presence {
     let model = app.backend.model().trim();
 
     let (small_image, small_text) = if app.approval.is_some() {
-        (Some("approval".to_owned()), Some("Approval needed".to_owned()))
+        (
+            Some("approval".to_owned()),
+            Some("Approval needed".to_owned()),
+        )
     } else if app.running_tool.is_some() {
-        let name = app.running_tool.as_ref().map(|t| t.call.function.name.clone()).unwrap_or_else(|| "tool".to_owned());
+        let name = app
+            .running_tool
+            .as_ref()
+            .map(|t| t.call.function.name.clone())
+            .unwrap_or_else(|| "tool".to_owned());
         (Some("tool".to_owned()), Some(format!("Running {name}")))
     } else if app.compaction_active() {
-        (Some("compact".to_owned()), Some("Compacting context".to_owned()))
+        (
+            Some("compact".to_owned()),
+            Some("Compacting context".to_owned()),
+        )
     } else if app.is_streaming() {
         (Some("thinking".to_owned()), Some("Thinking".to_owned()))
     } else if app.generating_image {
-        (Some("image".to_owned()), Some("Generating image".to_owned()))
+        (
+            Some("image".to_owned()),
+            Some("Generating image".to_owned()),
+        )
     } else {
         (Some("idle".to_owned()), Some("Idle".to_owned()))
     };
