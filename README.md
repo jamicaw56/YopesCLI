@@ -3,6 +3,7 @@
 A better coding CLI, built with Rust, Ratatui, and Tokio.
 
 [![Repo size](https://img.shields.io/github/repo-size/Jamicaw56/YopesCLI)](https://github.com/Jamicaw56/YopesCLI)
+[![NPM Downloads](https://img.shields.io/npm/dm/@jamicaw56/yopes)](https://www.npmjs.com/package/@jamicaw56/yopes)
 [![License](https://img.shields.io/github/license/Jamicaw56/YopesCLI)](LICENSE)
 
 ## Highlights
