@@ -505,6 +505,15 @@ All notable changes to YopesCLI are recorded here. The format follows
   starved the publish job, so the macOS archive is gone until capacity
   improves. macOS still works from a checkout (`cargo build --release`).
 
+## [0.1.99]
+
+### Added
+- Scroll-back hint in the UI.
+
+### Changed
+- UI motion now adaptive.
+- Release changelog sections written automatically in CI.
+
 ## [0.1.0]
 
 First public release.
@@ -531,5 +540,6 @@ First public release.
 - `/effort` reasoning-effort control, saved with the connection.
 - `yopes update` self-update.
 
-[Unreleased]: https://github.com/Jamicaw56/YopesCLI/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/Jamicaw56/YopesCLI/compare/v0.1.99...HEAD
 [0.1.0]: https://github.com/Jamicaw56/YopesCLI/releases/tag/v0.1.0
+[0.1.99]: https://github.com/Jamicaw56/YopesCLI/releases/tag/v0.1.99
