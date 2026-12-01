@@ -35,6 +35,9 @@ jobs:
       - name: Select next tag
         id: tag
         run: |
+          # Checkout does not always bring tags; the changelog step needs the
+          # previous release tag as the diff base.
+          git fetch --tags --quiet --force origin || true
           latest=""
           while IFS= read -r tag; do
             if [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -51,6 +54,24 @@ jobs:
           fi
 
           echo "tag=$next" >> "$GITHUB_OUTPUT"
+      # The post-update popup reads the section for the running build out of
+      # the CHANGELOG.md compiled into the binary. Without this the file keeps
+      # one [Unreleased] heading, and every release shows the whole history as
+      # "what's new" — which is exactly what used to happen. Written before the
+      # build so the section ships inside the binary.
+      - name: Write the release's changelog section
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          AI_TOKEN: ${{ secrets.AI_TOKEN }}
+        run: |
+          set -euo pipefail
+          bash scripts/release-changelog.sh
+          # Show what the release notes will say, in the job log.
+          awk -v v="${TAG#v}" '
+            $0 ~ "^## \\[" v "\\]" { show = 1 }
+            show && /^## \[/ && $0 !~ "^## \\[" v "\\]" { exit }
+            show { print }
+          ' CHANGELOG.md
       # The bot picked the version; the manifest follows it. Without this the
       # binary still reports the previous version (changelog popup reads it),
       # and the next release starts from a stale Cargo.toml.
@@ -68,28 +89,36 @@ jobs:
           current=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           if [ "$current" = "$version" ]; then
             echo "Cargo.toml already at $version"
-            exit 0
+          else
+            sed -i -E "0,/^version = \".*\"/s//version = \"$version\"/" Cargo.toml
+            # Cargo.lock repeats the crate version: rewrite the yopes block
+            # only, so dependencies keep their pins.
+            if [ -f Cargo.lock ]; then
+              awk -v v="$version" '
+                /^\[\[package\]\]/ { inside = 0 }
+                /^name = "yopes"$/ { inside = 1 }
+                inside && !done && /^version = / {
+                  print "version = \"" v "\""
+                  inside = 0
+                  done = 1
+                  next
+                }
+                { print }
+              ' Cargo.lock > Cargo.lock.bumped
+              mv Cargo.lock.bumped Cargo.lock
+            fi
           fi
-          sed -i -E "0,/^version = \".*\"/s//version = \"$version\"/" Cargo.toml
-          # Cargo.lock repeats the crate version: rewrite the yopes block only,
-          # so dependencies keep their pins.
-          if [ -f Cargo.lock ]; then
-            awk -v v="$version" '
-              /^\[\[package\]\]/ { inside = 0 }
-              /^name = "yopes"$/ { inside = 1 }
-              inside && !done && /^version = / {
-                print "version = \"" v "\""
-                inside = 0
-                done = 1
-                next
-              }
-              { print }
-            ' Cargo.lock > Cargo.lock.bumped
-            mv Cargo.lock.bumped Cargo.lock
+          # The changelog section is committed with the version bump: both are
+          # part of the tree the tag points at, so a checkout of the tag has
+          # the section its own popup reads. Nothing to commit when a re-run
+          # finds both already in place.
+          if git diff --quiet -- Cargo.toml Cargo.lock CHANGELOG.md; then
+            echo "manifest and changelog already committed"
+            exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Cargo.toml Cargo.lock
+          git add Cargo.toml Cargo.lock CHANGELOG.md
           git commit -m "chore(release): $TAG"
           token="${PUSH_TOKEN:-$ACTIONS_TOKEN}"
           git push "https://x-access-token:${token}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/${GITHUB_REF_NAME}"
