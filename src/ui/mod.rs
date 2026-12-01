@@ -17,6 +17,7 @@ use crate::{
         ToolsMode, format_bytes, format_context, format_rtt, format_tokens, list_row_of,
     },
     diff::{ChangeKind, DiffLine, FileDiff},
+    perf::{self, Motion, motion},
     session::{Message, Role, Usage},
     tools,
 };
@@ -226,12 +227,18 @@ fn backdrop_glyph(
 /// `draw_backdrop_glyphs` after every widget: ratatui patches styles, so a
 /// dot's foreground left under a later span without a color tinted that text
 /// in the dot's faint color.
+///
+/// The sun's glow is the expensive part (a distance and a blend per cell), so
+/// the bottom decoration level drops it and leaves the plain row wash.
 fn draw_backdrop(frame: &mut Frame, area: Rect) {
     let theme = crate::theme::current();
     let sky = crate::theme::sky();
     let rows = usize::from(area.height);
     let columns = usize::from(area.width);
-    let sun = sun_glow(sky.as_ref(), rows, columns);
+    let sun = match motion() {
+        Motion::Still => None,
+        Motion::Full | Motion::Calm => sun_glow(sky.as_ref(), rows, columns),
+    };
     let mut lines = Vec::with_capacity(rows);
     for y in 0..rows {
         let color = backdrop_row(&theme, sky.as_ref(), rows, y);
@@ -262,7 +269,18 @@ fn draw_backdrop(frame: &mut Frame, area: Rect) {
 /// left alone.
 ///
 /// `phase` is the app's 100ms tick: it slides the rain and snow of `auto`.
+///
+/// Under load this paints less rather than differently: `Calm` freezes the
+/// fall where it is (the sky keeps its weather, the drops stop moving), and
+/// `Still` leaves the grid off the frame entirely.
 fn draw_backdrop_glyphs(frame: &mut Frame, area: Rect, phase: usize) {
+    let motion = motion();
+    if motion == Motion::Still {
+        return;
+    }
+    // A still sky: one frozen phase instead of a moving one costs the same
+    // per cell, so the win is the ticker stopping, not this call.
+    let phase = if motion >= Motion::Calm { 0 } else { phase };
     let theme = crate::theme::current();
     let sky = crate::theme::sky();
     let weather = sky
@@ -346,7 +364,13 @@ pub(super) const LIVE_DOT: &str = "●";
 /// This is what replaced the braille spinner: a live row reads as alive from
 /// its light, not from a rotating glyph that drags the eye to the left edge
 /// of every line it touches.
+///
+/// A governed frame holds the breath at its brightest instead of stepping it:
+/// the row still points at what is running, without asking for a repaint.
 pub(super) fn breathe(step: usize, base: Color, bright: Color) -> Style {
+    if motion() >= Motion::Calm {
+        return Style::default().fg(blend(base, bright, 70));
+    }
     let phase = (step % 14) as f32 / 14.0 * std::f32::consts::TAU;
     let wave = (phase.sin() * 0.5 + 0.5) * 100.0;
     Style::default().fg(blend(base, bright, wave as usize))
@@ -359,6 +383,11 @@ pub(super) fn breathe(step: usize, base: Color, bright: Color) -> Style {
 /// The words stay where they are and only their color moves, so a thinking
 /// line has momentum without the spinner's churn.
 pub(super) fn shimmer(text: &str, step: usize, base: Color, bright: Color) -> Vec<Span<'static>> {
+    // A governed frame paints the label flat: same words, one span, no blend
+    // per character.
+    if motion() >= Motion::Calm {
+        return vec![Span::styled(text.to_owned(), Style::default().fg(base))];
+    }
     // Four quiet cells ahead of the text, so the sweep starts off the first
     // glyph instead of lighting it up from nothing.
     let lead = 4usize;
@@ -427,8 +456,13 @@ fn workspace_label(path: &std::path::Path) -> String {
 }
 
 /// The streaming caret alternates on a ~300ms cadence driven by the 100ms
-/// ticker, so a quiet stretch of tokens still reads as alive.
+/// ticker, so a quiet stretch of tokens still reads as alive. A governed frame
+/// keeps the caret drawn instead of blinking it away, so the row never goes
+/// empty while tokens arrive.
 fn caret(spinner: usize) -> &'static str {
+    if perf::motion() >= perf::Motion::Calm {
+        return "▌";
+    }
     if (spinner / 3) % 2 == 0 { "▌" } else { "" }
 }
 

@@ -457,6 +457,13 @@ pub struct App {
     /// The transcript's on-screen area, refilled each draw: a click or drag
     /// here selects conversation text instead of toggling a tool result.
     pub transcript_area: Option<ratatui::layout::Rect>,
+    /// Transcript rows sitting below the viewport, refilled each draw: zero
+    /// while the tail is followed, more while the user reads history. The
+    /// footer turns it into the "more below" hint.
+    pub hidden_below: usize,
+    /// The hint's on-screen area while it is drawn, so a click on it returns
+    /// to the newest output.
+    pub tail_hint_area: Option<ratatui::layout::Rect>,
     /// The transcript selection: the first and last cell of the drag, in
     /// transcript rows and screen columns. Text between them is highlighted,
     /// and releasing the button copies it.
@@ -614,6 +621,8 @@ impl App {
             progress_row: None,
             composer_area: None,
             transcript_area: None,
+            hidden_below: 0,
+            tail_hint_area: None,
             text_selection: None,
             selection_text: None,
             diff_sides: true,
@@ -875,19 +884,27 @@ impl App {
     /// `/run` command draws nothing animated, so they no longer keep the
     /// ticker alive; an approval dialog pulses its border and a running tool
     /// ticks its footer spinner, so those still do.
+    ///
+    /// Under a governed frame (see `crate::perf`) the decoration holds still,
+    /// so the reasons that exist only to move a highlight stop asking for
+    /// frames. Timers — a notice expiring, a retry counting down, a clock sky
+    /// moving on the minute — always keep the ticker, because they change what
+    /// the frame says rather than how it moves.
     pub(crate) fn ticker_wanted(&self) -> bool {
+        let animated = crate::perf::motion() < crate::perf::Motion::Calm;
         self.any_streaming()
             || self.connect_open()
             // An open list animates its selection: the glow and the sliding
             // band need frames, or the selection sits still.
-            || self.settings_open
-            || self.model_picker.is_some()
-            || self.session_picker.is_some()
-            || self.revert_picker.is_some()
-            || self.timeline_picker.is_some()
-            || self.agents_picker.is_some()
-            || (!self.palette_hidden && !self.palette_matches().is_empty())
-            || self.approval.is_some()
+            || (animated
+                && (self.settings_open
+                    || self.model_picker.is_some()
+                    || self.session_picker.is_some()
+                    || self.revert_picker.is_some()
+                    || self.timeline_picker.is_some()
+                    || self.agents_picker.is_some()
+                    || (!self.palette_hidden && !self.palette_matches().is_empty())
+                    || self.approval.is_some()))
             || self.running_tool.is_some()
             || self.any_subagent_running()
             || self.music.is_active()
@@ -900,19 +917,22 @@ impl App {
             // one from `starting` to its tool count.
             || crate::mcp::pending()
             // The submitted-prompt flash animates for a few ticks on its own.
-            || self
-                .send_pulse
-                .is_some_and(|mark| self.spinner.wrapping_sub(mark) < 5)
+            || (animated
+                && self
+                    .send_pulse
+                    .is_some_and(|mark| self.spinner.wrapping_sub(mark) < 5))
             // A keystroke throbs the composer caret for a moment.
-            || self.typing_tick().is_some()
+            || (animated && self.typing_tick().is_some())
             // The model fetch spinner animates while it waits.
             || self.fetching_models
             || self.generating_image
             // `auto` repaints on the minute so a quiet session still moves
             // from morning to night.
             || crate::theme::auto_redraw_due()
-            // Rain and snow fall: the ticker slides them every frame.
-            || crate::weather::current().wet()
+            // Rain and snow fall: the ticker slides them every frame. A
+            // governed frame freezes the fall (see `draw_backdrop_glyphs`), so
+            // the sky stops asking for frames of its own.
+            || (animated && crate::weather::current().wet())
             // A forecast request is in flight: the frame that lands with the
             // answer still has to be drawn, without waiting for the minute.
             || crate::weather::fetching()

@@ -121,6 +121,20 @@ impl App {
         self.scroll = self.scroll.saturating_add(amount);
     }
 
+    /// Whether the transcript is scrolled away from the newest output. The
+    /// footer says so and offers the way back, so a reader who scrolled up to
+    /// check something knows that a reply did land while they read.
+    pub(crate) fn scrolled_back(&self) -> bool {
+        !self.follow_tail && self.hidden_below > 0
+    }
+
+    /// `Ctrl+End`: back to the newest output, and follow it from here on.
+    pub(crate) fn jump_to_tail(&mut self) {
+        self.follow_tail = true;
+        self.scroll = usize::MAX;
+        self.hidden_below = 0;
+    }
+
     pub(crate) fn submit(&mut self) -> Action {
         let steering = self.is_streaming();
         // A pending approval still owns the keyboard; a running tool does not.
@@ -2389,6 +2403,35 @@ pub(crate) mod tests {
         assert!(
             !app.ticker_wanted(),
             "a queued or background command draws nothing animated"
+        );
+    }
+
+    /// A governed frame stills the decoration, so the reasons that exist only
+    /// to move a highlight stop asking for frames. A timer keeps them: the
+    /// notice expires on its own whatever the level is.
+    #[test]
+    fn a_governed_frame_stops_ticking_for_decoration_but_not_for_timers() {
+        use crate::perf::{Motion, with_motion};
+
+        let mut app = test_app();
+        app.session.messages.push(Message::new(Role::User, "hello"));
+        // An open list is a decoration reason: it animates its selection.
+        app.command("/settings");
+        assert!(app.ticker_wanted(), "an open popup animates its selection");
+        with_motion(Motion::Calm, || {
+            assert!(
+                !app.ticker_wanted(),
+                "a governed popup holds its selection still"
+            );
+
+            // A notice is a timer: it disappears on its own, so the ticker has
+            // to keep running to fire that check.
+            app.info("saved");
+            assert!(app.ticker_wanted(), "a notice still needs its expiry tick");
+        });
+        assert!(
+            app.ticker_wanted(),
+            "the real level is handed back to the open popup"
         );
     }
 

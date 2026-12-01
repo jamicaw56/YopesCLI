@@ -270,3 +270,62 @@ fn mockup_g_provider_selectors() {
         write(name, &body);
     }
 }
+
+/// Reading history: the footer rule carries the "↓ N more · ctrl+end" hint.
+#[test]
+fn mockup_h_scrolled_back() {
+    if !enabled() {
+        return;
+    }
+    let mut app = crate::app::test_app();
+    for index in 0..30 {
+        app.session.messages.push(Message::new(
+            Role::User,
+            format!("step {index}: keep going on the transcript perf work"),
+        ));
+        app.session.messages.push(Message::new(
+            Role::Assistant,
+            "Done — the window now only materializes the rows it shows.",
+        ));
+    }
+    app.follow_tail = false;
+    app.scroll = 20;
+    let body = capture(&mut app, 96, 24);
+    write("11-scrolled-back", &body);
+}
+
+/// The same kind of screen with the decoration governed down: the rule above
+/// the prompt goes flat and the selected row holds one color.
+#[test]
+fn mockup_i_governed_frame() {
+    if !enabled() {
+        return;
+    }
+    let mut app = crate::app::test_app();
+    app.session.messages.push(Message::new(
+        Role::User,
+        "what does the slow path look like?",
+    ));
+    app.session.messages.push(Message::new(
+        Role::Assistant,
+        "The rule above the prompt goes flat, the selected row holds one color, and the sky stops sliding.",
+    ));
+    // The settings popup always has rows, so its selected row shows the flat
+    // highlight a governed frame draws.
+    app.command("/settings");
+    app.settings_index = 2;
+    let body = crate::perf::with_motion(crate::perf::Motion::Calm, || capture(&mut app, 96, 24));
+    write("12-governed-frame", &body);
+}
+
+/// The post-update changelog popup on the shipped changelog.
+#[test]
+fn mockup_j_changelog() {
+    if !enabled() {
+        return;
+    }
+    let mut app = crate::app::test_app();
+    app.changelog = crate::app::ChangeLogView::for_current_version();
+    let body = capture(&mut app, 100, 34);
+    write("13-changelog", &body);
+}

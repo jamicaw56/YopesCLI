@@ -86,6 +86,15 @@ pub(super) fn draw_separator(frame: &mut Frame, area: Rect, step: usize) {
         (theme.accent2, theme.dim)
     };
     let width = usize::from(inner.width).max(1);
+    // A governed frame draws the rule flat: the glow head is a blend per
+    // column, and a still rule still separates the prompt from the transcript.
+    if perf::motion() >= perf::Motion::Calm {
+        frame.render_widget(
+            Paragraph::new("─".repeat(width)).style(Style::default().fg(dim)),
+            inner,
+        );
+        return;
+    }
     let head = (step / 2) % width;
     let mut spans = Vec::with_capacity(width);
     for column in 0..width {
@@ -267,7 +276,7 @@ pub(super) fn draw_composer(frame: &mut Frame, app: &mut App, area: Rect) {
 /// motion without the whole composer repainting.
 fn typing_caret(step: usize, elapsed: Option<usize>) -> Span<'static> {
     let accent = crate::theme::current().accent2;
-    let Some(elapsed) = elapsed else {
+    let Some(elapsed) = elapsed.filter(|_| perf::motion() == perf::Motion::Full) else {
         return Span::styled("▌", Style::default().fg(accent));
     };
     let full = crate::app::App::TYPING_TICKS;
@@ -624,6 +633,24 @@ pub(super) fn draw_footer(frame: &mut Frame, app: &mut App, area: Rect) {
         ))),
         Rect::new(band.x, band.y, band.width, 1),
     );
+    // Scrolled away from the live output: the rule's right end becomes the way
+    // back. It sits on the rule rather than the status row, so it never fights
+    // a retry, a running tool or a notice for the same cells.
+    app.tail_hint_area = None;
+    if app.scrolled_back() {
+        let hint = format!(" ↓ {} more · ctrl+end ", app.hidden_below);
+        let width = u16::try_from(UnicodeWidthStr::width(hint.as_str())).unwrap_or(u16::MAX);
+        if width > 0 && width < band.width {
+            let area = Rect::new(band.x + band.width - width, band.y, width, 1);
+            frame.render_widget(
+                Paragraph::new(hint)
+                    .alignment(Alignment::Right)
+                    .style(Style::default().fg(accent2()).add_modifier(Modifier::BOLD)),
+                area,
+            );
+            app.tail_hint_area = Some(area);
+        }
+    }
     let inner = Rect {
         y: band.y.saturating_add(1),
         height: band.height.saturating_sub(1),
@@ -861,6 +888,63 @@ mod tests {
         // A provider with no price drops the spend segment: no dangling
         // separator where it used to sit.
         assert_eq!(header_right("p", "m", "", 200), "p · m");
+    }
+
+    /// The rule above the prompt keeps its glow at full speed and goes flat
+    /// when frames get expensive: same separation, no blend per column.
+    #[test]
+    fn the_separator_rule_settles_when_frames_get_expensive() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let draw = |level| {
+            crate::perf::with_motion(level, || {
+                let mut terminal = Terminal::new(TestBackend::new(60, 3)).unwrap();
+                terminal
+                    .draw(|frame| super::draw_separator(frame, frame.area(), 7))
+                    .unwrap();
+                (0..60)
+                    .map(|column| terminal.backend().buffer()[(column, 0)].fg)
+                    .collect::<Vec<ratatui::style::Color>>()
+            })
+        };
+
+        // Full: the glow walks, so the columns differ from each other.
+        let full = draw(crate::perf::Motion::Full);
+        let distinct = full.iter().collect::<std::collections::HashSet<_>>().len();
+        assert!(distinct > 2, "the glow head draws a gradient: {distinct}");
+
+        // Calm: one flat rule, so every painted cell shares the dim color (the
+        // two padding columns on each side stay untouched).
+        let calm = draw(crate::perf::Motion::Calm);
+        let painted: std::collections::HashSet<_> = calm
+            .iter()
+            .filter(|color| **color != ratatui::style::Color::Reset)
+            .collect();
+        assert_eq!(painted.len(), 1, "a governed rule is one color: {calm:?}");
+    }
+
+    /// Reading history says how much is below, and Ctrl+End comes back.
+    #[test]
+    fn a_scrolled_up_view_says_how_much_is_below_and_ctrl_end_returns() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut app = crate::app::test_app();
+        for index in 0..40 {
+            app.session.messages.push(crate::session::Message::new(
+                crate::session::Role::User,
+                format!("line {index}"),
+            ));
+        }
+        assert!(!app.scrolled_back(), "the tail is followed by default");
+        app.scroll_up(12);
+        // The hint reads the count the next draw publishes.
+        app.hidden_below = 12;
+        assert!(app.scrolled_back());
+
+        app.handle_key(KeyEvent::new(KeyCode::End, KeyModifiers::CONTROL));
+        assert!(app.follow_tail, "Ctrl+End follows the tail again");
+        assert_eq!(app.hidden_below, 0);
+        assert!(!app.scrolled_back(), "the hint goes away");
     }
 
     #[test]

@@ -508,6 +508,18 @@ impl App {
         // plain click, but a click that starts a drag selects text instead:
         // the two gestures are told apart by what the pointer does next, so
         // the click is held back until the button comes up.
+        // The "↓ N more" hint on the footer rule is a button: it takes the
+        // reader back to the newest output, the same as Ctrl+End.
+        if let Some(hint) = self.tail_hint_area {
+            let on_hint = mouse.column >= hint.x
+                && mouse.column < hint.x.saturating_add(hint.width)
+                && mouse.row >= hint.y
+                && mouse.row < hint.y.saturating_add(hint.height);
+            if on_hint && matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
+                self.jump_to_tail();
+                return Action::None;
+            }
+        }
         if let Some(area) = self.transcript_area {
             let inside = mouse.column >= area.x
                 && mouse.column < area.x.saturating_add(area.width)
@@ -889,6 +901,11 @@ impl App {
                         self.input.set("/");
                         self.reset_palette();
                     }
+                }
+                // Ctrl+End is the way back from a scrolled-up view: the
+                // footer hint names it while rows sit below the viewport.
+                KeyCode::End => {
+                    self.jump_to_tail();
                 }
                 KeyCode::Char('r' | 'R') => {
                     // Rename in place: the composer is prefilled with the

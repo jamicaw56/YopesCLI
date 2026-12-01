@@ -41,6 +41,7 @@ pub(super) fn draw_help(frame: &mut Frame, app: &mut App, area: Rect) {
         ),
         help_row("/settings", "change settings with the arrow keys"),
         help_row("↑ ↓", "palette, conversation, or diff"),
+        help_row("ctrl+end", "jump back to the newest output"),
         help_row("esc", "stop streaming / interrupt tools / close"),
         help_row("enter", "run the pending tool"),
         help_row("a", "always allow that tool this session"),

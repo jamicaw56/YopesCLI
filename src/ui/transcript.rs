@@ -201,6 +201,9 @@ enum Slot<'a> {
 
 pub(super) fn draw_transcript(frame: &mut Frame, app: &mut App, area: Rect) {
     app.output_rows.clear();
+    // Rows past this frame's window live only in the block table below, so a
+    // transcript that fails to draw never leaves a stale count behind.
+    app.hidden_below = 0;
     let inner = Block::default()
         .padding(Padding::new(2, 2, 1, 1))
         .inner(area);
@@ -728,6 +731,11 @@ pub(super) fn draw_transcript(frame: &mut Frame, app: &mut App, area: Rect) {
         usize::from(inner.height),
     );
     app.scroll = starts[first] + hidden;
+    // Rows of history below the viewport: the footer says how many, and offers
+    // the way back to them, instead of leaving a scrolled-up reader to guess
+    // whether the reply they are waiting for has landed yet.
+    app.hidden_below =
+        total_lines.saturating_sub(app.scroll.saturating_add(usize::from(inner.height)));
     // Only the visible window is materialized: a long session's history
     // stays in the shared blocks, and a frame clones just the blocks and
     // lines on screen.
@@ -944,6 +952,68 @@ mod tests {
                     .to_string()
             })
             .collect()
+    }
+
+    /// Reading history publishes how many rows sit below the viewport, which
+    /// is what the footer's "↓ N more" hint and its click act on.
+    #[test]
+    fn scrolled_up_rows_are_counted_for_the_footer_hint() {
+        use crate::session::{Message, Role};
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut app = crate::app::test_app();
+        for index in 0..60 {
+            app.session
+                .messages
+                .push(Message::new(Role::User, format!("prompt {index}")));
+        }
+        let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        assert_eq!(app.hidden_below, 0, "the tail is followed on arrival");
+
+        // Scrolled up: everything between the viewport and the tail counts.
+        app.follow_tail = false;
+        app.scroll = 0;
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        assert!(
+            app.hidden_below >= 40,
+            "most of a 60-prompt session sits below: {}",
+            app.hidden_below
+        );
+        assert!(app.scrolled_back());
+
+        // The hint is on screen and a click on it returns to the newest row.
+        let hint = app
+            .tail_hint_area
+            .expect("the footer publishes the hint while rows are below");
+        let painted: String = (hint.x..hint.x + hint.width)
+            .map(|column| {
+                terminal.backend().buffer()[(column, hint.y)]
+                    .symbol()
+                    .to_string()
+            })
+            .collect();
+        assert!(
+            painted.contains("more") && painted.contains("ctrl+end"),
+            "the hint says how to come back: {painted:?}"
+        );
+        let click = crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: hint.x,
+            row: hint.y,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        assert!(matches!(app.handle_mouse(click), crate::app::Action::None));
+        assert!(app.follow_tail, "the click follows the tail again");
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        assert_eq!(app.hidden_below, 0);
+        assert!(app.tail_hint_area.is_none(), "the hint goes away");
     }
 
     /// A drag across a reply selects it, and the release copies exactly the

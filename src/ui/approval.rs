@@ -48,10 +48,15 @@ pub(super) fn draw_approval(
     frame.render_widget(Clear, popup);
 
     // The border breathes between the two accents instead of blinking bold:
-    // a glow cycle draws the eye without strobing.
-    let glow = (spinner % 10) as f32 / 10.0;
-    let wave = ((glow * std::f32::consts::TAU).sin() * 0.5 + 0.5) as f64;
-    let border = Style::default().fg(blend(accent(), accent2(), (wave * 100.0) as usize));
+    // a glow cycle draws the eye without strobing. A governed frame holds the
+    // border on the accent, so the dialog never stops pulling the eye.
+    let border = if perf::motion() >= perf::Motion::Calm {
+        Style::default().fg(accent())
+    } else {
+        let glow = (spinner % 10) as f32 / 10.0;
+        let wave = ((glow * std::f32::consts::TAU).sin() * 0.5 + 0.5) as f64;
+        Style::default().fg(blend(accent(), accent2(), (wave * 100.0) as usize))
+    };
     approval.popup_area.set(popup);
     let has_command = tools::command_text(&approval.call).is_some();
     let block = Block::bordered()
