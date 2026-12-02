@@ -131,10 +131,15 @@ impl Protocol {
         let base = if self == Self::Gemini && path.contains("/models/") {
             path.split_once("/models/").map_or(path, |(base, _)| base)
         } else {
-            ["/chat/completions", "/responses", "/messages"]
-                .iter()
-                .find_map(|suffix| path.strip_suffix(suffix))
-                .unwrap_or(path)
+            [
+                "/chat/completions",
+                "/responses",
+                "/messages",
+                "/interactions",
+            ]
+            .iter()
+            .find_map(|suffix| path.strip_suffix(suffix))
+            .unwrap_or(path)
         };
         let path = format!("{base}/models");
         url.set_path(&path);

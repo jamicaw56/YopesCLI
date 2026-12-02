@@ -58,7 +58,7 @@ fn choices(key: &str) -> Vec<&'static str> {
         "tools" => vec!["on", "yolo", "ask", "off"],
         "mode" => vec!["build", "plan", "chat"],
         "theme" => crate::theme::list(),
-        "effort" => vec!["off", "low", "medium", "high", "xhigh"],
+        "effort" => vec!["off", "low", "medium", "high", "max"],
         "compact" => vec!["on", "off"],
         "diff" => vec!["side-by-side", "unified"],
         // Two states: `on` is the shared application, or the user's own id

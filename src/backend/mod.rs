@@ -26,13 +26,13 @@ use crate::{
 
 use messages::{
     ImageStyle, anthropic_request_payload, anthropic_tools, gemini_request_payload, gemini_tools,
-    request_messages,
+    interactions_request_payload, request_messages,
 };
 use retry::send_with_retry;
 use sse::{
     OpenAiState, Stalled, consume_lines, parse_anthropic_line, parse_gemini_line,
-    parse_ollama_line, parse_openai_line, reasoning_effort_rejected, send_parsed,
-    tool_call_rejected,
+    parse_interaction_line, parse_ollama_line, parse_openai_line, reasoning_effort_rejected,
+    send_parsed, tool_call_rejected,
 };
 
 #[derive(Debug)]
@@ -255,6 +255,16 @@ impl Backend {
         self.protocol = protocol;
     }
 
+    /// Whether this request goes to the Interactions API. Only a
+    /// Gemini-protocol connection whose model names the Antigravity agent
+    /// takes that endpoint; every other Gemini model keeps
+    /// `:streamGenerateContent`.
+    fn uses_interactions(&self) -> bool {
+        let gemini_protocol = self.provider == ProviderKind::Gemini
+            || (self.provider == ProviderKind::Custom && self.protocol == Protocol::Gemini);
+        gemini_protocol && is_antigravity_agent(&self.model)
+    }
+
     fn authorize(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         match (self.auth, self.api_key.as_deref()) {
             (AuthKind::Bearer | AuthKind::Jwt, Some(key)) => request.bearer_auth(key),
@@ -451,15 +461,18 @@ impl Backend {
         events: mpsc::UnboundedSender<StreamEvent>,
     ) {
         // A provider that cannot carry tool calls takes the prompt without the
-        // tool text; a chat turn keeps its bare prompt either way.
-        let prompt = if prompt.tools()
-            && !matches!(
+        // tool text; a request to the Antigravity agent does too, because that
+        // agent runs its own tools in a remote sandbox. A chat turn keeps its
+        // bare prompt either way.
+        let tools_unsupported = self.uses_interactions()
+            || !matches!(
                 self.provider,
                 ProviderKind::OpenAi
                     | ProviderKind::Custom
                     | ProviderKind::Anthropic
                     | ProviderKind::Gemini
-            ) {
+            );
+        let prompt = if prompt.tools() && tools_unsupported {
             Prompt::NoTools
         } else {
             prompt
@@ -512,7 +525,7 @@ impl Backend {
                     .await
                 }
                 Protocol::Gemini => {
-                    self.stream_gemini(
+                    self.stream_gemini_route(
                         request_id,
                         &messages,
                         prompt,
@@ -546,7 +559,7 @@ impl Backend {
                 .await
             }
             ProviderKind::Gemini => {
-                self.stream_gemini(
+                self.stream_gemini_route(
                     request_id,
                     &messages,
                     prompt,
@@ -828,7 +841,7 @@ impl Backend {
                 "low" => 1024,
                 "medium" => 2048,
                 "high" => 4096,
-                "xhigh" => 8192,
+                "max" => 8192,
                 _ => 2048,
             };
             request["thinking"] = serde_json::json!({
@@ -864,6 +877,72 @@ impl Backend {
             events.send(StreamEvent::ToolCalls { request_id, calls })?;
         }
         Ok(())
+    }
+
+    async fn stream_gemini_route(
+        &self,
+        request_id: u64,
+        messages: &[Message],
+        prompt: Prompt,
+        mode_note: Option<String>,
+        workspace: &Path,
+        events: &mpsc::UnboundedSender<StreamEvent>,
+    ) -> Result<()> {
+        if self.uses_interactions() {
+            self.stream_interactions(request_id, messages, prompt, mode_note, workspace, events)
+                .await
+        } else {
+            self.stream_gemini(request_id, messages, prompt, mode_note, workspace, events)
+                .await
+        }
+    }
+
+    /// The Antigravity agent is reachable only through the Interactions API
+    /// (`POST <base>/interactions`), which streams typed steps instead of the
+    /// `:streamGenerateContent` candidates. The agent works in its own sandbox,
+    /// so no client tools are declared and no tool calls come back.
+    async fn stream_interactions(
+        &self,
+        request_id: u64,
+        messages: &[Message],
+        prompt: Prompt,
+        mode_note: Option<String>,
+        workspace: &Path,
+        events: &mpsc::UnboundedSender<StreamEvent>,
+    ) -> Result<()> {
+        let request = interactions_request_payload(
+            &self.model,
+            messages,
+            prompt,
+            self.custom_prompt.as_deref(),
+            mode_note,
+            workspace,
+        )?;
+        let url = interactions_url(&self.base_url);
+        let response = send_with_retry("Interactions", request_id, events, || {
+            let mut builder = self
+                .client
+                .post(&url)
+                .header("content-type", "application/json")
+                .json(&request);
+            if self.provider == ProviderKind::Custom {
+                builder = self.authorize(builder);
+            } else if let Some(api_key) = &self.api_key {
+                builder = builder.header("x-goog-api-key", api_key.as_str());
+            }
+            builder
+        })
+        .await?;
+        let mut state = OpenAiState::default();
+        consume_lines(response, |line| {
+            let (parsed, done) = parse_interaction_line(line, &mut state)?;
+            let more = send_parsed(request_id, parsed, done, events)?;
+            if done && state.truncated {
+                return Err(OutputLimit.into());
+            }
+            Ok(more)
+        })
+        .await
     }
 
     async fn stream_gemini(
@@ -942,6 +1021,37 @@ impl std::error::Error for OutputLimit {}
 
 fn anthropic_url(base_url: &str) -> String {
     generation_url(base_url, "/messages")
+}
+
+/// Whether the model id names the Antigravity agent (`antigravity`,
+/// `antigravity-preview-09-2026`, optionally behind a `models/` prefix). A
+/// provider prefix such as `antigravity/claude-sonnet-4-6` names another
+/// routing scheme, so only the last path segment counts.
+fn is_antigravity_agent(model: &str) -> bool {
+    let id = model.trim().rsplit('/').next().unwrap_or_default();
+    id.trim_start_matches("models/")
+        .to_ascii_lowercase()
+        .starts_with("antigravity")
+}
+
+fn interactions_url(base_url: &str) -> String {
+    let base = generation_url(base_url, "/interactions");
+    let Ok(mut url) = reqwest::Url::parse(&base) else {
+        return base;
+    };
+    // `alt=sse` asks generateContent for SSE; the Interactions API streams on
+    // the body's own `stream` field, so the parameter is dropped. Proxy
+    // routing keys stay.
+    let query = url
+        .query_pairs()
+        .filter(|(key, _)| key != "alt")
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect::<Vec<_>>();
+    url.set_query(None);
+    if !query.is_empty() {
+        url.query_pairs_mut().extend_pairs(query);
+    }
+    url.to_string()
 }
 
 fn gemini_url(base_url: &str, model: &str) -> String {
@@ -1099,17 +1209,17 @@ mod tests {
         let mut backend = Backend::default();
         backend.base_url = "https://api.example.com/v1".to_owned();
         backend.model = "agnes-2.5-flash".to_owned();
-        backend.reasoning_effort = Some("xhigh".to_owned());
-        assert_eq!(backend.effort_to_send().as_deref(), Some("xhigh"));
+        backend.reasoning_effort = Some("max".to_owned());
+        assert_eq!(backend.effort_to_send().as_deref(), Some("max"));
         // The endpoint refuses it once: later turns skip the hint entirely.
-        backend.reject_effort("xhigh");
+        backend.reject_effort("max");
         assert_eq!(backend.effort_to_send(), None);
         // Another value is a fresh question, and another model too.
         backend.reasoning_effort = Some("high".to_owned());
         assert_eq!(backend.effort_to_send().as_deref(), Some("high"));
-        backend.reasoning_effort = Some("xhigh".to_owned());
+        backend.reasoning_effort = Some("max".to_owned());
         backend.model = "gpt-4o".to_owned();
-        assert_eq!(backend.effort_to_send().as_deref(), Some("xhigh"));
+        assert_eq!(backend.effort_to_send().as_deref(), Some("max"));
     }
 
     #[test]

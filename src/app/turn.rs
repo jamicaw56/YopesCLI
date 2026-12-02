@@ -990,7 +990,7 @@ impl App {
             self.persist_reasoning_effort(None);
             self.backend.set_reasoning_effort(None);
             self.info("Reasoning effort off — the backend default applies");
-        } else if matches!(value.as_str(), "low" | "medium" | "high" | "xhigh") {
+        } else if matches!(value.as_str(), "low" | "medium" | "high" | "max") {
             self.persist_reasoning_effort(Some(value.clone()));
             self.backend.set_reasoning_effort(Some(value.clone()));
             self.info(format!("Reasoning effort set to {value}"));

@@ -698,6 +698,110 @@ pub(super) fn gemini_tools() -> serde_json::Value {
     serde_json::json!([{ "functionDeclarations": decls }])
 }
 
+/// Shapes the conversation into an Interactions API request body
+/// (`POST <base>/interactions`) for the Antigravity agent.
+///
+/// That API has no role-based content array: history is a timeline of typed
+/// steps. The agent runs its own tools in a remote sandbox, so no client tool
+/// declarations ride along; earlier tool calls stay in the timeline only as
+/// the context the conversation already had.
+pub(super) fn interactions_request_payload(
+    agent: &str,
+    messages: &[Message],
+    prompt: tools::Prompt,
+    custom_prompt: Option<&str>,
+    mode_note: Option<String>,
+    workspace: &Path,
+) -> Result<serde_json::Value> {
+    let system = system_prompt(prompt, custom_prompt, mode_note.as_deref(), workspace);
+
+    let mut call_names: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    for message in messages {
+        if let Some(calls) = &message.tool_calls {
+            for call in calls {
+                call_names.insert(call.id.clone(), call.function.name.clone());
+            }
+        }
+    }
+
+    let text = |text: &str| serde_json::json!({ "type": "text", "text": text });
+    let image =
+        |data: &str| serde_json::json!({ "type": "image", "mime_type": "image/png", "data": data });
+    let user_input = |content: Vec<serde_json::Value>| serde_json::json!({ "type": "user_input", "content": content });
+
+    let mut input: Vec<serde_json::Value> = Vec::new();
+    for message in messages {
+        if let Some(error) = &message.error {
+            input.push(user_input(vec![text(&format!("[provider error] {error}"))]));
+            continue;
+        }
+        match message.role {
+            Role::User => {
+                let mut content = Vec::new();
+                for image_data in &message.images {
+                    content.push(image(&image_data.data));
+                }
+                if !message.content.is_empty() {
+                    content.push(text(&message.content));
+                }
+                if !content.is_empty() {
+                    input.push(user_input(content));
+                }
+            }
+            Role::Assistant => {
+                if !message.content.is_empty() {
+                    input.push(serde_json::json!({
+                        "type": "model_output",
+                        "content": [text(&message.content)],
+                    }));
+                }
+                for call in message.tool_calls.iter().flatten() {
+                    let arguments: serde_json::Value =
+                        serde_json::from_str(&call.function.arguments)
+                            .unwrap_or_else(|_| serde_json::json!({}));
+                    input.push(serde_json::json!({
+                        "type": "function_call",
+                        "id": call.id,
+                        "name": call.function.name,
+                        "arguments": arguments,
+                    }));
+                }
+            }
+            Role::Tool => {
+                let call_id = message.tool_call_id.as_deref().unwrap_or_default();
+                let Some(name) = call_names.get(call_id) else {
+                    let output = format!("Command output:\n{}", message.content);
+                    input.push(user_input(vec![text(&output)]));
+                    continue;
+                };
+                let mut content = vec![text(&message.content)];
+                for image_data in &message.images {
+                    content.push(image(&image_data.data));
+                }
+                input.push(serde_json::json!({
+                    "type": "function_result",
+                    "call_id": call_id,
+                    "name": name,
+                    "result": content,
+                }));
+            }
+        }
+    }
+
+    let mut payload = serde_json::json!({
+        "agent": agent.trim().trim_start_matches("models/"),
+        // A managed agent needs a sandbox; the API provisions a fresh one.
+        "environment": "remote",
+        "stream": true,
+        "input": input,
+    });
+    if !system.trim().is_empty() {
+        payload["system_instruction"] = serde_json::Value::String(system);
+    }
+    Ok(payload)
+}
+
 #[cfg(test)]
 mod tests {
     use super::request_messages;
@@ -1249,5 +1353,53 @@ mod tests {
             gemini_request_payload(&messages, Prompt::Tools, None, None, Path::new(".")).unwrap();
         assert_eq!(gemini.len(), 1);
         assert_eq!(gemini[0]["role"], "user");
+    }
+
+    /// The Interactions request carries the conversation as typed steps: the
+    /// API has no role-based content array, so history goes over as
+    /// `user_input` / `model_output` / `function_call` / `function_result`.
+    #[test]
+    fn the_interactions_payload_is_a_typed_step_timeline() {
+        use super::interactions_request_payload;
+
+        let call = ToolCall::new("call_1", "read_file", r#"{"path":"a.txt"}"#);
+        let mut assistant = Message::new(Role::Assistant, "reading");
+        assistant.tool_calls = Some(vec![call]);
+        let messages = vec![
+            Message::new(Role::User, "read a.txt"),
+            assistant,
+            Message::tool_result("call_1", "contents"),
+        ];
+
+        let payload = interactions_request_payload(
+            "models/antigravity-preview-09-2026",
+            &messages,
+            Prompt::NoTools,
+            None,
+            None,
+            Path::new("."),
+        )
+        .unwrap();
+        assert_eq!(payload["agent"], "antigravity-preview-09-2026");
+        assert_eq!(payload["environment"], "remote");
+        assert_eq!(payload["stream"], true);
+        assert!(payload["system_instruction"].is_string());
+        // The agent brings its own tools, so none are declared here.
+        assert!(payload.get("tools").is_none());
+
+        let input = payload["input"].as_array().unwrap();
+        assert_eq!(input.len(), 4);
+        assert_eq!(input[0]["type"], "user_input");
+        assert_eq!(input[0]["content"][0]["text"], "read a.txt");
+        assert_eq!(input[1]["type"], "model_output");
+        assert_eq!(input[1]["content"][0]["text"], "reading");
+        assert_eq!(input[2]["type"], "function_call");
+        assert_eq!(input[2]["id"], "call_1");
+        assert_eq!(input[2]["name"], "read_file");
+        assert_eq!(input[2]["arguments"]["path"], "a.txt");
+        assert_eq!(input[3]["type"], "function_result");
+        assert_eq!(input[3]["call_id"], "call_1");
+        assert_eq!(input[3]["name"], "read_file");
+        assert_eq!(input[3]["result"][0]["text"], "contents");
     }
 }

@@ -499,7 +499,7 @@ pub(super) fn tool_call_rejected(detail: &str) -> bool {
     names_tools && rejection
 }
 
-/// The exact 400 this ladder exists for: a strict server rejecting `xhigh`.
+/// The exact 400 this ladder exists for: a strict server rejecting `max`.
 #[cfg(test)]
 mod reasoning_tests {
     use super::reasoning_effort_rejected;
@@ -508,7 +508,7 @@ mod reasoning_tests {
     fn a_rejected_effort_is_recognised_and_other_failures_are_not() {
         let strict = "provider API returned 400: BadRequestError: literal_error, \
                       loc: ('body', 'reasoning_effort'), msg: \"Input should be 'none', \
-                      'low', 'medium', 'high' or 'max'\", input: 'xhigh'";
+                      'low', 'medium', 'high' or 'max'\", input: 'max'";
         assert!(reasoning_effort_rejected(strict));
         assert!(!reasoning_effort_rejected(
             "provider API returned 400: invalid request: messages[1] is not valid"
@@ -885,11 +885,116 @@ pub(super) fn parse_gemini_line(
     Ok((events, done))
 }
 
+#[derive(Deserialize)]
+struct InteractionEvent {
+    event_type: Option<String>,
+    delta: Option<InteractionDelta>,
+    interaction: Option<InteractionSummary>,
+    error: Option<GeminiError>,
+}
+
+#[derive(Deserialize)]
+struct InteractionDelta {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    text: Option<String>,
+    /// A thinking summary arrives wrapped in a content object.
+    content: Option<InteractionText>,
+}
+
+#[derive(Deserialize)]
+struct InteractionText {
+    text: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct InteractionSummary {
+    status: Option<String>,
+    usage: Option<InteractionUsage>,
+}
+
+#[derive(Deserialize)]
+struct InteractionUsage {
+    total_input_tokens: Option<u64>,
+    total_output_tokens: Option<u64>,
+}
+
+/// One line of an Interactions API stream (`POST <base>/interactions`), which
+/// reports typed steps instead of role-based chunks: answer text arrives as
+/// `step.delta` with `delta.type == "text"`, thinking as `thought_summary`,
+/// and the token counts with the closing `interaction.completed`.
+pub(super) fn parse_interaction_line(
+    line: &str,
+    state: &mut OpenAiState,
+) -> Result<(Vec<ParsedEvent>, bool)> {
+    let data = match sse_data(line) {
+        SseLine::Skip => return Ok((Vec::new(), false)),
+        SseLine::Done => return Ok((Vec::new(), true)),
+        SseLine::Data(data) => data,
+    };
+    let event: InteractionEvent =
+        serde_json::from_str(data).context("invalid Interactions stream event")?;
+    if let Some(error) = event.error {
+        bail!("Interactions stream error: {}", error.message);
+    }
+    let mut events = Vec::new();
+    let mut done = false;
+    match event.event_type.as_deref() {
+        Some("step.delta") => {
+            if let Some(delta) = event.delta {
+                let parsed = match delta.kind.as_deref() {
+                    Some("text") => delta
+                        .text
+                        .filter(|text| !text.is_empty())
+                        .map(ParsedEvent::Delta),
+                    Some("thought_summary") => delta
+                        .content
+                        .and_then(|content| content.text)
+                        .filter(|text| !text.is_empty())
+                        .map(ParsedEvent::Reasoning),
+                    // Signatures, images and audio carry nothing the
+                    // transcript shows.
+                    _ => None,
+                };
+                events.extend(parsed);
+            }
+        }
+        Some("interaction.completed") => {
+            done = true;
+            if let Some(interaction) = event.interaction {
+                if let Some(usage) = interaction.usage {
+                    let prompt_tokens = usage.total_input_tokens.unwrap_or(0);
+                    let completion_tokens = usage.total_output_tokens.unwrap_or(0);
+                    if prompt_tokens > 0 || completion_tokens > 0 {
+                        events.push(ParsedEvent::Usage {
+                            prompt_tokens,
+                            completion_tokens,
+                        });
+                    }
+                }
+                match interaction.status.as_deref() {
+                    // The agent stopped at its output cap: the reply is cut
+                    // short, so the turn continues instead of passing as a
+                    // finished one.
+                    Some("incomplete") => state.truncated = true,
+                    Some(status @ ("failed" | "cancelled")) => {
+                        bail!("the interaction ended with status {status}");
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok((events, done))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        OpenAiState, ParsedEvent, parse_anthropic_line, parse_gemini_line, parse_ollama_line,
-        parse_openai_line, progress_detail, tool_call_rejected, transport_failure,
+        OpenAiState, ParsedEvent, parse_anthropic_line, parse_gemini_line, parse_interaction_line,
+        parse_ollama_line, parse_openai_line, progress_detail, tool_call_rejected,
+        transport_failure,
     };
     use crate::backend::retry::response_error_detail;
 
@@ -1331,5 +1436,74 @@ mod tests {
             "stream did not contain valid UTF-8",
         ));
         assert!(!transport_failure(&bad_json));
+    }
+
+    /// The Interactions API streams typed steps: answer text, thinking
+    /// summaries, and the token counts on the closing event.
+    #[test]
+    fn an_interactions_stream_reports_steps_usage_and_completion() {
+        let mut state = OpenAiState::default();
+        let mut events = Vec::new();
+        let mut done = false;
+        for line in [
+            r#"event: interaction.created"#,
+            r#"data: {"interaction":{"id":"v1_1","status":"in_progress","model":"antigravity-preview-09-2026"},"event_type":"interaction.created"}"#,
+            r#"data: {"index":0,"step":{"type":"thought"},"event_type":"step.start"}"#,
+            r#"data: {"index":0,"delta":{"type":"thought_summary","content":{"type":"text","text":"Planning"}},"event_type":"step.delta"}"#,
+            r#"data: {"index":1,"delta":{"type":"text","text":"Hi"},"event_type":"step.delta"}"#,
+            r#"data: {"index":1,"delta":{"type":"thought_signature","signature":"sig"},"event_type":"step.delta"}"#,
+            r#"data: {"interaction":{"id":"v1_1","status":"completed","usage":{"total_input_tokens":7,"total_output_tokens":2}},"event_type":"interaction.completed"}"#,
+        ] {
+            let (parsed, finished) = parse_interaction_line(line, &mut state).unwrap();
+            events.extend(parsed);
+            done |= finished;
+        }
+        assert!(done);
+        assert_eq!(
+            events,
+            vec![
+                ParsedEvent::Reasoning("Planning".to_owned()),
+                ParsedEvent::Delta("Hi".to_owned()),
+                ParsedEvent::Usage {
+                    prompt_tokens: 7,
+                    completion_tokens: 2
+                },
+            ]
+        );
+        assert!(!state.truncated);
+
+        // The `[DONE]` sentinel ends the stream as well.
+        let (_, finished) = parse_interaction_line("data: [DONE]", &mut state).unwrap();
+        assert!(finished);
+    }
+
+    /// An agent that ran out of output tokens reports `incomplete`, so the
+    /// turn continues the reply instead of passing it off as finished.
+    #[test]
+    fn an_incomplete_interaction_marks_the_reply_truncated() {
+        let mut state = OpenAiState::default();
+        let (_, done) = parse_interaction_line(
+            r#"data: {"interaction":{"status":"incomplete"},"event_type":"interaction.completed"}"#,
+            &mut state,
+        )
+        .unwrap();
+        assert!(done);
+        assert!(state.truncated);
+    }
+
+    /// The provider sends a failure as its own SSE event; the turn reports it
+    /// instead of looking like an empty reply.
+    #[test]
+    fn an_interactions_error_event_is_an_error() {
+        let mut state = OpenAiState::default();
+        let error = parse_interaction_line(
+            r#"data: {"error":{"message":"Deadline expired","code":"gateway_timeout"},"event_type":"error"}"#,
+            &mut state,
+        )
+        .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("Deadline expired"),
+            "{error:#}"
+        );
     }
 }

@@ -9,6 +9,27 @@ async fn capture(
     reply: String,
     messages: Vec<Message>,
 ) -> (String, Value, Vec<StreamEvent>) {
+    capture_model(protocol, auth, "test-model", reply, messages).await
+}
+
+async fn capture_model(
+    protocol: Protocol,
+    auth: AuthKind,
+    model: &str,
+    reply: String,
+    messages: Vec<Message>,
+) -> (String, Value, Vec<StreamEvent>) {
+    capture_setup(ProviderKind::Custom, protocol, auth, model, reply, messages).await
+}
+
+async fn capture_setup(
+    provider: ProviderKind,
+    protocol: Protocol,
+    auth: AuthKind,
+    model: &str,
+    reply: String,
+    messages: Vec<Message>,
+) -> (String, Value, Vec<StreamEvent>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
@@ -44,9 +65,9 @@ async fn capture(
     });
     let mut backend = Backend::default();
     backend.configure(
-        ProviderKind::Custom,
+        provider,
         "test".to_owned(),
-        "test-model".to_owned(),
+        model.to_owned(),
         format!("http://{address}/v1?route=test"),
         Some("test-secret".to_owned()),
         auth,
@@ -232,6 +253,112 @@ async fn responses_tools_round_trip_and_eof_does_not_execute_partial_call() {
         event,
         StreamEvent::ToolCalls { .. } | StreamEvent::Done { .. }
     )));
+}
+
+#[tokio::test]
+async fn the_antigravity_agent_takes_the_interactions_endpoint() {
+    let reply = sse(vec![
+        json!({"interaction":{"id":"v1_1","status":"in_progress","model":"antigravity-preview-09-2026"},"event_type":"interaction.created"}),
+        json!({"index":0,"step":{"type":"model_output"},"event_type":"step.start"}),
+        json!({"index":0,"delta":{"type":"text","text":"hello"},"event_type":"step.delta"}),
+        json!({"index":0,"event_type":"step.stop"}),
+        json!({"interaction":{"id":"v1_1","status":"completed","usage":{"total_input_tokens":3,"total_output_tokens":1}},"event_type":"interaction.completed"}),
+    ]);
+    let (header, body, events) = capture_model(
+        Protocol::Gemini,
+        AuthKind::None,
+        "antigravity-preview-09-2026",
+        reply,
+        vec![Message::new(Role::User, "hello")],
+    )
+    .await;
+    assert!(
+        header.starts_with("POST /v1/interactions?route=test HTTP/1.1"),
+        "{header}"
+    );
+    assert_eq!(body["agent"], "antigravity-preview-09-2026");
+    assert_eq!(body["environment"], "remote");
+    assert_eq!(body["stream"], true);
+    assert!(body.get("model").is_none(), "{body}");
+    assert_eq!(body["input"][0]["type"], "user_input");
+    assert_eq!(body["input"][0]["content"][0]["text"], "hello");
+    assert!(body["system_instruction"].is_string(), "{body}");
+    // The agent runs its own tools in a sandbox: no client declarations ride
+    // along, even though this turn was asked for tools.
+    assert!(body.get("tools").is_none(), "{body}");
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, StreamEvent::Delta{text,..} if text == "hello")),
+        "{events:?}"
+    );
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            StreamEvent::Usage {
+                prompt_tokens: 3,
+                completion_tokens: 1,
+                ..
+            }
+        )),
+        "{events:?}"
+    );
+    assert!(
+        matches!(events.last(), Some(StreamEvent::Done { .. })),
+        "{events:?}"
+    );
+}
+
+/// A Gemini connection keeps its own key header on the Interactions path: the
+/// endpoint is Google's, so the key rides as `x-goog-api-key`, not Bearer.
+#[tokio::test]
+async fn a_gemini_connection_sends_its_key_to_the_interactions_endpoint() {
+    let reply = sse(vec![
+        json!({"interaction":{"id":"v1_2","status":"completed","usage":{"total_input_tokens":1,"total_output_tokens":1}},"event_type":"interaction.completed"}),
+    ]);
+    let (header, _body, events) = capture_setup(
+        ProviderKind::Gemini,
+        Protocol::Gemini,
+        AuthKind::Bearer,
+        "antigravity-preview-09-2026",
+        reply,
+        vec![Message::new(Role::User, "hi")],
+    )
+    .await;
+    assert!(
+        header.starts_with("POST /v1/interactions?route=test HTTP/1.1"),
+        "{header}"
+    );
+    let lower = header.to_ascii_lowercase();
+    assert!(lower.contains("x-goog-api-key: test-secret"), "{header}");
+    assert!(!lower.contains("authorization:"), "{header}");
+    assert!(
+        matches!(events.last(), Some(StreamEvent::Done { .. })),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn only_the_antigravity_agent_routes_to_interactions() {
+    assert!(is_antigravity_agent("antigravity-preview-09-2026"));
+    assert!(is_antigravity_agent("models/antigravity-preview-05-2026"));
+    assert!(is_antigravity_agent(" Antigravity"));
+    // A provider prefix naming a proxy's routing scheme is not the agent.
+    assert!(!is_antigravity_agent("antigravity/claude-sonnet-4-6"));
+    assert!(!is_antigravity_agent("gemini-4-hydrogen"));
+    assert!(!is_antigravity_agent(""));
+
+    assert_eq!(
+        interactions_url("https://generativelanguage.googleapis.com/v1beta"),
+        "https://generativelanguage.googleapis.com/v1beta/interactions"
+    );
+    // A full generation endpoint resolves to the same place, minus `alt=sse`.
+    assert_eq!(
+        interactions_url(
+            "https://generativelanguage.googleapis.com/v1beta/models/old:streamGenerateContent?key=k&alt=sse"
+        ),
+        "https://generativelanguage.googleapis.com/v1beta/interactions?key=k"
+    );
 }
 
 #[test]

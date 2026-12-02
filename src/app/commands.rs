@@ -5,7 +5,7 @@
 //! (`/session`, `/provider`, `/set`) instead of a dozen one-word entries, so
 //! the palette fits on one screen and each verb has one obvious home.
 
-pub(crate) const EFFORT_CHOICES: &str = "Usage: /set effort off|none|low|medium|high|xhigh";
+pub(crate) const EFFORT_CHOICES: &str = "Usage: /set effort off|none|low|medium|high|max";
 
 /// The keys `/set` accepts, so an unknown one can list them.
 pub(crate) const SET_KEYS: &str =
@@ -234,7 +234,7 @@ fn argument_words(command: &str, words: &[&str]) -> Vec<(String, &'static str)> 
             ("low", "Low reasoning effort"),
             ("medium", "Medium reasoning effort"),
             ("high", "High reasoning effort"),
-            ("xhigh", "Maximum reasoning effort"),
+            ("max", "Maximum reasoning effort"),
         ]),
         ("/set", ["compact"]) => list(&[
             ("on", "Summarize history when the context fills"),
