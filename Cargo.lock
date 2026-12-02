@@ -3196,7 +3196,7 @@ dependencies = [
 
 [[package]]
 name = "yopes"
-version = "0.1.99"
+version = "0.1.100"
 dependencies = [
  "anyhow",
  "argon2",
