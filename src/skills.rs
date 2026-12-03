@@ -1,11 +1,14 @@
 //! Claude-Code-style skills: `SKILL.md` prompt packs discovered on disk.
 //!
 //! Locations, in precedence order (the first name wins): `~/.yopes/skills/`,
-//! `~/.claude/skills/`, `~/.claude/commands/`, then the same three under the
-//! working directory. A skill is a subdirectory holding `SKILL.md`; a bare
-//! `.md` file is the older "command" format. Frontmatter is hand parsed — a
-//! YAML dependency for six keys is not worth it — so unrecognized keys are
-//! ignored and malformed frontmatter leaves the file unloaded as content.
+//! `~/.yopes/commands/`, `~/.claude/skills/`, `~/.claude/commands/`, then the
+//! same four under the working directory. A skill is a subdirectory holding
+//! `SKILL.md`; a bare `.md` file is the older "command" format, and a file
+//! dropped in a `commands/` directory is a custom slash command: its body is
+//! the prompt, and `$ARGUMENTS` is replaced by the rest of the typed line.
+//! Frontmatter is hand parsed — a YAML dependency for six keys is not worth
+//! it — so unrecognized keys are ignored and malformed frontmatter leaves the
+//! file unloaded as content.
 //!
 //! The model auto-invokes through the listing `section()` appends to the
 //! system prompt; it uses `read_file` on the skill's file when the situation
@@ -14,9 +17,11 @@
 //! slash invocation works even with tools disabled.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
 };
 
 /// The combined `description` + `when_to_use` line in listings caps here,
@@ -63,9 +68,11 @@ fn scan(locations: &[Location]) -> Vec<Skill> {
     let mut taken = HashSet::new();
     for location in locations {
         // The skill directories follow the Agent Skills layout; commands is
-        // the older merged format kept for compatibility with Claude Code.
+        // the older merged format kept for compatibility with Claude Code, and
+        // `.yopes/commands` is the documented home for custom slash commands.
         for dir in [
             location.path.join(".yopes").join("skills"),
+            location.path.join(".yopes").join("commands"),
             location.path.join(".claude").join("skills"),
             location.path.join(".claude").join("commands"),
         ] {
@@ -283,7 +290,16 @@ pub fn expand(prompt: &str, cwd: &Path) -> Option<String> {
         .into_iter()
         .find(|skill| skill.user_invocable && skill.name.eq_ignore_ascii_case(name))?;
     let body = frontmatter(&fs::read_to_string(&skill.path).ok()?).1;
-    let intro = if args.is_empty() {
+    // A custom command writes `$ARGUMENTS` where the typed words belong, so
+    // the body is the whole prompt. The intro then drops the words: saying
+    // them twice reads as two requests.
+    let substituted = body.contains("$ARGUMENTS");
+    let body = if substituted {
+        body.replace("$ARGUMENTS", &args)
+    } else {
+        body
+    };
+    let intro = if args.is_empty() || substituted {
         format!(
             "The user invoked the /{} skill. Follow its instructions.",
             skill.name
@@ -299,6 +315,40 @@ pub fn expand(prompt: &str, cwd: &Path) -> Option<String> {
         relative(&skill.path, cwd),
         body.trim()
     ))
+}
+
+/// The user-invocable skills as `(name, description)` for the composer
+/// palette, so a custom command is discoverable as soon as it is typed.
+/// Cached for a moment: the popup is rebuilt on every keystroke and frame,
+/// and a directory walk there would tax a key handler for nothing.
+pub fn palette(cwd: &Path) -> Vec<(String, String)> {
+    cached_discover(cwd)
+        .into_iter()
+        .filter(|skill| skill.user_invocable)
+        .map(|skill| (skill.name, skill.description))
+        .collect()
+}
+
+/// How long a palette scan is reused before the disk is read again.
+const CACHE_TTL: Duration = Duration::from_millis(1_000);
+
+/// The palette cache: one scan per workspace, with when it was taken.
+type ScanCache = Mutex<HashMap<PathBuf, (Instant, Vec<Skill>)>>;
+
+fn cached_discover(cwd: &Path) -> Vec<Skill> {
+    static CACHE: OnceLock<ScanCache> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(cache) = cache.lock()
+        && let Some((loaded, skills)) = cache.get(cwd)
+        && loaded.elapsed() < CACHE_TTL
+    {
+        return skills.clone();
+    }
+    let skills = discover(cwd);
+    if let Ok(mut cache) = cache.lock() {
+        cache.insert(cwd.to_path_buf(), (Instant::now(), skills.clone()));
+    }
+    skills
 }
 
 /// One-line digest for the `/skills` notice, or None when nothing is found.
@@ -448,6 +498,45 @@ mod tests {
         assert!(skills[0].personal);
         assert_eq!(skills[2].path, work.join(".claude/commands/commit.md"));
         assert_eq!(skills[2].description, "Commit helper");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn commands_directory_and_arguments_expand() {
+        let dir = temp_dir("commands");
+        let work = dir.join("work");
+        let write = |path: &Path, text: &str| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        write(
+            &work.join(".yopes/commands/ship.md"),
+            "---\ndescription: Ship the app\n---\nDeploy $ARGUMENTS now.",
+        );
+
+        // `.yopes/commands/name.md` is `/name`, and `$ARGUMENTS` takes the
+        // rest of the typed line.
+        let expanded = expand("/ship staging", &work).unwrap();
+        assert!(expanded.contains("Deploy staging now."), "{expanded}");
+        assert!(!expanded.contains("$ARGUMENTS"), "{expanded}");
+        // The words appear once: the intro drops them when the body has them.
+        assert!(!expanded.contains("with: staging"), "{expanded}");
+        assert!(expanded.contains("Follow its instructions."), "{expanded}");
+
+        // The command is offered in the palette under its own name. Installed
+        // skills from the home directory share the list, so it is a contains.
+        let names: Vec<String> = palette(&work)
+            .into_iter()
+            .map(|(name, _description)| name)
+            .collect();
+        assert!(names.contains(&"ship".to_owned()), "{names:?}");
+
+        // A body without the placeholder keeps the intro sentence wording.
+        write(&work.join(".yopes/commands/plain.md"), "Plain body.");
+        let expanded = expand("/plain with words", &work).unwrap();
+        assert!(expanded.contains("with: with words"), "{expanded}");
+        assert!(expanded.contains("Plain body."), "{expanded}");
 
         let _ = fs::remove_dir_all(&dir);
     }

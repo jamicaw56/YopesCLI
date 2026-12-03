@@ -25,8 +25,8 @@ loop owns all I/O, and rendering is a pure function of `App`.
 | `model_api.rs` | Fetching model IDs from user-configured OpenAI-compatible endpoints. |
 | `session.rs` | `Session`, `Message`, `ToolCall`, save/load, token estimation, compaction. |
 | `diff.rs` | Line diffing, hunks, and side-by-side rows. |
-| `skills.rs` | `SKILL.md` discovery, frontmatter parsing, slash expansion. |
-| `tools/` | The tool surface: `definitions.rs` schemas, `policy.rs` approval rules and system prompt, `preview.rs` change previews, `mod.rs` registry and execution, `ignore.rs` the `.yopesignore` filter that `glob`, `grep`, `list_dir` and `multi_read` apply, one module per family (`files`, `search`, `shell`, `web`, `todo`, `computer`). `delegate` is dispatched by `main.rs`, which owns the backend the subagent streams through. |
+| `skills.rs` | `SKILL.md` discovery, frontmatter parsing, slash expansion (`.yopes/skills/`, `.yopes/commands/`, and the Claude Code locations). |
+| `tools/` | The tool surface: `definitions.rs` schemas, `policy.rs` approval rules and system prompt, `preview.rs` change previews, `mod.rs` registry and execution, `ignore.rs` the `.yopesignore` filter that `glob`, `grep`, `list_dir` and `multi_read` apply, one module per family (`files`, `search`, `shell`, `web`, `todo`, `computer`), and `custom.rs` the `.yopes/tools/*.json` tools that run a command template. `delegate` is dispatched by `main.rs`, which owns the backend the subagent streams through. |
 | `update.rs` | `yopes update` self-update. |
 
 ## Data flow
@@ -65,6 +65,7 @@ immediate frame. See the loop in `main.rs`.
 ## Where to add things
 
 - **A tool** — see [ADDING-A-TOOL.md](ADDING-A-TOOL.md).
+- **A custom tool for one project** — a `.yopes/tools/<name>.json` file; no Rust and no rebuild (see [ADDING-A-TOOL.md](ADDING-A-TOOL.md#without-rust)).
 - **A slash command** — add a `CommandSpec` to the palette table in
   `app/commands.rs`, then handle it in `App::handle_key`'s command branch in
   `app/keys.rs`.

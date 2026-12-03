@@ -12,9 +12,6 @@ use serde::Deserialize;
 
 use crate::config::AuthKind;
 
-/// The model `/generate` asks for when the user did not name one.
-pub const DEFAULT_MODEL: &str = "gpt-image-1";
-
 /// The image size asked for: square, and a size every image endpoint accepts.
 const SIZE: &str = "1024x1024";
 

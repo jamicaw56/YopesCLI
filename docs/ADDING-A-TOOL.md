@@ -4,6 +4,35 @@ A tool is a JSON schema the model can call plus a Rust function that runs it.
 Adding one touches the same handful of places every time; miss one and the tool
 is either invisible to the model or unrunnable.
 
+## Without Rust
+
+A project can add its own tool with no code:
+
+```json
+{
+  "name": "git_log",
+  "description": "Show recent commits for a path.",
+  "command": "git log --oneline -n {{count}} -- {{path}}",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "count": { "type": "integer", "description": "How many commits. Defaults to 10." },
+      "path": { "type": "string", "description": "File or folder." }
+    },
+    "required": ["path"]
+  }
+}
+```
+
+Save it as `.yopes/tools/git_log.json` (project) or `~/.yopes/tools/git_log.json`
+(personal; a project file of the same name wins) and the next request carries it
+— no rebuild, and the directory is re-read within a second or two. The model
+sees it in the tool list, every `{{argument}}` is replaced by the call's value
+before the line runs, and `/tools` names a file that did not load. A call asks
+for approval against the resolved line, so what is approved is exactly what
+runs, and plan mode blocks it like `run_command`. Names must be letters, digits,
+`-` or `_`, and may not reuse a builtin or `mcp__` name.
+
 ## 1. Implement it
 
 Put the body in the family module under `src/tools/` (`fs.rs`, `search.rs`,

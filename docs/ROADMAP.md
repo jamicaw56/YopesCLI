@@ -11,11 +11,13 @@ the stack stays reviewable; MCP last because it is the biggest.
    **Shipped — PR #49.**
 2. Custom slash commands — a `.yopes/commands/name.md` file becomes `/name`;
    its body is the prompt, `$ARGUMENTS` swaps in the rest of the line.
+   **Shipped.**
 3. Custom tools — a `.yopes/tools/name.json` file (name, description, JSON
    Schema for the arguments, a command template with `{{arg}}` substitution)
    becomes a tool call the model can invoke. The command runs through the
    existing approval and `run_command` path, and its output returns as the
    tool result.
+   **Shipped.**
 4. Headless mode — `yopes -p "prompt"` runs one turn non-interactively: the
    answer prints, the exit code is 0 on success and 1 on error, tools keep
    their normal permission mode (`--yolo` to skip approval). For scripts and
@@ -23,12 +25,15 @@ the stack stays reviewable; MCP last because it is the biggest.
 5. `/copy [n]` — copy the last (or nth) assistant reply to the clipboard.
    The `CopyClipboard` action and `write_clipboard` already exist, so this is
    one command plus a transcript lookup.
+   **Shipped.**
 6. `/export [file]` — write the transcript to a Markdown file, default
    `yopes-<session-id>.md` in the workspace; headers per turn, tool calls
    folded to one line.
 7. Session search — `/sessions <query>` filters saved sessions by message
    content, not only the title: scan the JSON files newest first, show the
    matching excerpt in the picker row.
+   **Shipped** as `/session search <query>`, plus content matching in the
+   picker's own filter and the matched words in each row.
 8. `.yopesignore` — gitignore-style rules honored by `glob`, `grep`, and
    directory listings, so `node_modules` and build output stop eating the
    context. Same crate as `.gitignore` parsing if a tiny one exists.

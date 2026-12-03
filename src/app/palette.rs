@@ -8,16 +8,26 @@ impl App {
             return Vec::new();
         }
         let commands = matching_commands(&self.input.value);
-        if !commands.is_empty() {
-            return commands
+        if commands.is_empty() {
+            // No builtin takes this name: a custom command might.
+            let custom = custom_command_rows(&self.input.value, &self.working_dir);
+            if !custom.is_empty() {
+                return custom;
+            }
+        } else {
+            let mut rows: Vec<Suggestion> = commands
                 .into_iter()
                 .map(|command| Suggestion {
                     label: command.display_name(),
                     completion: command.completion(),
-                    description: command.description,
+                    description: command.description.to_owned(),
                     submit: true,
                 })
                 .collect();
+            // Custom commands from `.yopes/commands/` come after the builtins,
+            // so a user file never hides `/help`.
+            rows.extend(custom_command_rows(&self.input.value, &self.working_dir));
+            return rows;
         }
         let arguments = argument_suggestions(&self.input.value);
         if !arguments.is_empty() {
@@ -79,4 +89,33 @@ impl App {
             _ => Action::None,
         }
     }
+}
+
+/// Palette rows for custom slash commands: any skill or `.yopes/commands/`
+/// file whose name starts with what was typed after the slash. Builtins are
+/// matched first, so a user file never shadows one.
+fn custom_command_rows(value: &str, root: &std::path::Path) -> Vec<Suggestion> {
+    let Some(query) = value.strip_prefix('/') else {
+        return Vec::new();
+    };
+    if query.contains(' ') {
+        return Vec::new();
+    }
+    let query = query.to_ascii_lowercase();
+    skills::palette(root)
+        .into_iter()
+        // A file cannot shadow a builtin: that name already runs something.
+        .filter(|(name, _)| {
+            !COMMANDS
+                .iter()
+                .any(|command| command.name[1..].eq_ignore_ascii_case(name))
+        })
+        .filter(|(name, _)| name.to_ascii_lowercase().starts_with(&query))
+        .map(|(name, description)| Suggestion {
+            label: format!("/{name}"),
+            completion: format!("/{name} "),
+            description,
+            submit: true,
+        })
+        .collect()
 }

@@ -10,6 +10,7 @@
 //! filesystem walkers apply.
 
 mod computer;
+mod custom;
 mod definitions;
 mod files;
 mod ignore;
@@ -30,6 +31,8 @@ use std::{
 };
 
 pub(crate) use computer::screenshot_path;
+pub(crate) use custom::is_custom as is_custom_tool;
+pub(crate) use custom::summary as custom_tools_summary;
 pub use definitions::definitions;
 pub(crate) use files::{change_preview, edit_targets, move_target};
 pub(crate) use ignore::Ignore;
@@ -66,7 +69,6 @@ const MAX_OUTPUT_CHARS: usize = 16_000;
 const DEFAULT_TIMEOUT_SECONDS: u64 = 120;
 const MAX_TIMEOUT_SECONDS: u64 = 600;
 
-#[cfg(test)]
 pub const TOOL_NAMES: [&str; 25] = [
     "list_dir",
     "read_file",
@@ -94,6 +96,11 @@ pub const TOOL_NAMES: [&str; 25] = [
     "apply_patch",
     "computer_use",
 ];
+
+/// Every builtin tool name. A custom tool may not take one.
+pub(crate) fn builtin_names() -> &'static [&'static str] {
+    &TOOL_NAMES
+}
 
 #[derive(Debug)]
 pub struct ChangePreview {
@@ -212,6 +219,8 @@ fn dispatch(call: &ToolCall, web_key: Option<&str>) -> Result<String> {
         // Handled by the session loop: the subagent needs the backend.
         "delegate" => bail!("delegate cannot run outside the session loop"),
         name if crate::mcp::is_mcp(name) => crate::mcp::call(name, &call.function.arguments),
+        name if custom::is_custom(name) => custom::call(name, &call.function.arguments)
+            .unwrap_or_else(|| bail!("unknown tool `{name}`")),
         other => bail!("unknown tool `{other}`"),
     }
 }
@@ -337,6 +346,7 @@ mod tests {
             .filter_map(|definition| definition.pointer("/function/name"))
             .filter_map(|name| name.as_str())
             .filter(|name| !crate::mcp::is_mcp(name))
+            .filter(|name| !super::custom::is_custom(name))
             .collect::<Vec<_>>();
         assert_eq!(names, TOOL_NAMES);
     }

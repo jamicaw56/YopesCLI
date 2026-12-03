@@ -224,17 +224,35 @@ pub(super) fn draw_session_picker(frame: &mut Frame, app: &App, picker: &ListPic
         };
         let right_width = 8;
         let left_width = inner.width.saturating_sub(right_width as u16 + 4) as usize;
+        // A content hit shows the words that matched: a title alone would not
+        // explain why the row is in a filtered list.
+        let snippet = entry.snippet(&picker.filter);
+        let title_width = match snippet {
+            Some(_) => (left_width * 2 / 5).max(8),
+            None => left_width,
+        };
+        let snippet_width = left_width.saturating_sub(title_width).saturating_sub(1);
         let title = entry.title.clone();
         let title_style = if chosen {
             selection(accent(), app.spinner)
         } else {
             Style::default().fg(text())
         };
-        let line = Line::from(vec![
+        let mut spans = vec![
             Span::styled(marker, Style::default().fg(accent())),
-            Span::styled(format!("{} ", fit_to(&title, left_width)), title_style),
-            Span::styled(fit_to(&right, right_width), Style::default().fg(muted())),
-        ]);
+            Span::styled(format!("{} ", fit_to(&title, title_width)), title_style),
+        ];
+        if let Some(snippet) = snippet {
+            spans.push(Span::styled(
+                fit_to(&snippet, snippet_width),
+                Style::default().fg(muted()),
+            ));
+        }
+        spans.push(Span::styled(
+            fit_to(&right, right_width),
+            Style::default().fg(muted()),
+        ));
+        let line = Line::from(spans);
         frame.render_widget(Paragraph::new(line), row);
         if chosen {
             highlight(frame, row, app.spinner);
@@ -450,7 +468,7 @@ pub(super) fn draw_palette(frame: &mut Frame, app: &App, palette: &[Suggestion],
             Span::styled(fit_to(name, name_col_width), name_style),
             Span::raw(" "),
             Span::styled(
-                truncate(command.description, desc_col_width),
+                truncate(&command.description, desc_col_width),
                 description_style,
             ),
         ]);

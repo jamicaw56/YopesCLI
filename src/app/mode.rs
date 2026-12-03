@@ -145,7 +145,7 @@ impl Mode {
                         | "bash_background"
                         | "bash_kill"
                         | "computer_use"
-                )
+                ) || tools::is_custom_tool(tool)
             }
             Self::Chat => true,
         }

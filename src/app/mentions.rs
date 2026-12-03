@@ -190,9 +190,9 @@ pub(crate) fn suggestions(value: &str, root: &Path) -> Vec<Suggestion> {
                 label: format!("{directory}{name}{tail}").trim_end().to_owned(),
                 completion: format!("{head}@{directory}{name}{tail}"),
                 description: if is_dir {
-                    "Directory · keeps completing"
+                    "Directory · keeps completing".to_owned()
                 } else {
-                    "File · attaches on send"
+                    "File · attaches on send".to_owned()
                 },
                 submit: false,
             }

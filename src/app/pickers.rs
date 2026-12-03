@@ -380,6 +380,16 @@ impl App {
         self.session_picker = Some(ListPicker::default());
     }
 
+    /// `/session search <words>`: the session browser, filtered by what was
+    /// said in each conversation, not only by its title.
+    pub(crate) fn open_session_search(&mut self, query: &str) {
+        self.open_session_picker();
+        if let Some(picker) = self.session_picker.as_mut() {
+            picker.filter = query.trim().to_owned();
+            picker.selected = 0;
+        }
+    }
+
     /// Collect session paths and modification times without parsing JSON yet.
     /// `step_session_load` parses one file per tick so opening `/session`
     /// stays responsive even with many large transcripts.
@@ -929,47 +939,157 @@ pub(crate) fn model_matching_with_provider<'a>(
         .collect()
 }
 
-/// One row of the `/session` popup: a saved session file with its title.
+/// One row of the `/session` popup: a saved session file with its title and
+/// the words said in it, so the filter can search the conversation itself
+/// instead of only its name.
 #[derive(Clone)]
 pub struct SessionEntry {
     pub path: PathBuf,
     pub title: String,
     pub modified: Option<SystemTime>,
+    /// User and assistant text of the session, flattened and capped. Searched
+    /// in memory so a keystroke never re-reads a session file; `Arc` so the
+    /// picker hands out rows without copying the text.
+    search: std::sync::Arc<str>,
 }
 
-/// Title probe: parse only the `title` field out of a session file.
+/// How much of one conversation the picker keeps searchable.
+/// shortcut: only this much of a session is indexed, so a search in a very
+/// long conversation matches its opening; raise it (or index per message and
+/// match lazily) when sessions routinely run past it.
+const SEARCH_CAP: usize = 32_000;
+
+impl SessionEntry {
+    /// The words that matched inside the conversation, cut to one line around
+    /// the hit. None when the title already explains the match, so a title hit
+    /// reads exactly as it did before content search existed.
+    pub(crate) fn snippet(&self, filter: &str) -> Option<String> {
+        let filter = filter.trim().to_ascii_lowercase();
+        if filter.is_empty() || self.title.to_ascii_lowercase().contains(&filter) {
+            return None;
+        }
+        let at = find_ignore_ascii_case(&self.search, &filter)?;
+        Some(around(&self.search, at, 40))
+    }
+}
+
+/// Byte offset of `needle` in `haystack`, matched without ASCII case. Both a
+/// typed filter and source code are ASCII often enough that this beats
+/// lowercasing a whole transcript on every keystroke.
+fn find_ignore_ascii_case(haystack: &str, needle: &str) -> Option<usize> {
+    let hay = haystack.as_bytes();
+    let nee = needle.as_bytes();
+    if nee.is_empty() || nee.len() > hay.len() {
+        return None;
+    }
+    (0..=hay.len() - nee.len()).find(|&at| hay[at..at + nee.len()].eq_ignore_ascii_case(nee))
+}
+
+/// About `width` characters of `text` around `at`, flattened onto one line
+/// with an ellipsis where it was cut.
+fn around(text: &str, at: usize, width: usize) -> String {
+    let mut start = at.saturating_sub(width / 2);
+    while start > 0 && !text.is_char_boundary(start) {
+        start -= 1;
+    }
+    let window: String = text[start..]
+        .chars()
+        .map(|character| match character {
+            '\n' | '\r' | '\t' => ' ',
+            other => other,
+        })
+        .collect();
+    let window = window.trim_start();
+    let mut out = String::new();
+    if start > 0 {
+        out.push('…');
+    }
+    out.extend(window.chars().take(width));
+    if window.chars().count() > width {
+        out.push('…');
+    }
+    out
+}
+
+/// What the picker reads out of a session file: the title, and the words of
+/// the conversation. Tool results, reasoning and images are skipped.
 #[derive(Default, serde::Deserialize)]
 struct SessionProbe {
     #[serde(default)]
     title: String,
+    #[serde(default)]
+    messages: Vec<ProbeMessage>,
+}
+
+#[derive(Default, serde::Deserialize)]
+struct ProbeMessage {
+    #[serde(default)]
+    role: Option<crate::session::Role>,
+    #[serde(default)]
+    content: String,
 }
 
 pub(crate) fn session_entry_with_modified(
     path: PathBuf,
     modified: Option<SystemTime>,
 ) -> SessionEntry {
-    let title = fs::read_to_string(&path)
+    let probe = fs::read_to_string(&path)
         .ok()
         .and_then(|text| serde_json::from_str::<SessionProbe>(&text).ok())
-        .map(|probe| probe.title.trim().to_owned())
-        .filter(|title| !title.is_empty())
-        .unwrap_or_else(|| "Untitled".to_owned());
+        .unwrap_or_default();
+    let title = probe.title.trim().to_owned();
+    let title = if title.is_empty() {
+        "Untitled".to_owned()
+    } else {
+        title
+    };
     SessionEntry {
         path,
         title,
         modified,
+        search: conversation(&probe.messages).into(),
     }
 }
 
-/// Saved sessions matching the picker filter, newest first.
+/// The user and assistant words of a session, on one line and capped.
+fn conversation(messages: &[ProbeMessage]) -> String {
+    let mut text = String::new();
+    for message in messages {
+        if !matches!(
+            message.role,
+            Some(crate::session::Role::User | crate::session::Role::Assistant)
+        ) {
+            continue;
+        }
+        let content = message.content.trim();
+        if content.is_empty() {
+            continue;
+        }
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        text.extend(content.chars().filter(|character| *character != '\u{0}'));
+        if text.chars().count() >= SEARCH_CAP {
+            break;
+        }
+    }
+    text.chars().take(SEARCH_CAP).collect()
+}
+
+/// Saved sessions matching the picker filter, newest first. The filter is
+/// matched against the title and against what was said in the session.
 pub(crate) fn session_matching<'a>(
     sessions: &'a [SessionEntry],
     filter: &str,
 ) -> Vec<&'a SessionEntry> {
-    let filter = filter.to_ascii_lowercase();
+    let filter = filter.trim().to_ascii_lowercase();
     sessions
         .iter()
-        .filter(|entry| filter.is_empty() || entry.title.to_ascii_lowercase().contains(&filter))
+        .filter(|entry| {
+            filter.is_empty()
+                || entry.title.to_ascii_lowercase().contains(&filter)
+                || find_ignore_ascii_case(&entry.search, &filter).is_some()
+        })
         .collect()
 }
 
@@ -1092,5 +1212,104 @@ mod tests {
             ..ListPicker::default()
         });
         assert_eq!(app.model_picker_rows(), vec![ModelRow::Model(0)]);
+    }
+
+    #[test]
+    fn the_session_filter_searches_what_was_said_too() {
+        use crate::session::{Message, Role};
+
+        let dir = crate::temp::unique_dir("yopes-session-search");
+        let mut parser = crate::session::Session::new();
+        parser.title = "Parser refactor".to_owned();
+        parser
+            .messages
+            .push(Message::new(Role::User, "the lexer chokes on braces"));
+        parser
+            .messages
+            .push(Message::new(Role::Assistant, "fixed in the tokenizer"));
+        parser.save(&dir.join("a.json")).unwrap();
+        let mut provider = crate::session::Session::new();
+        provider.title = "Provider setup".to_owned();
+        provider
+            .messages
+            .push(Message::new(Role::User, "connect a custom endpoint"));
+        provider.save(&dir.join("b.json")).unwrap();
+
+        let mut app = crate::app::turn::tests::test_app();
+        app.sessions_dir = Some(dir.clone());
+        app.session_path = Some(dir.join("a.json"));
+        // A word only said in the conversation finds the session.
+        app.command("/session search tokenizer");
+        for _ in 0..3 {
+            app.tick();
+        }
+        let rows = app.session_matches();
+        assert_eq!(rows.len(), 1, "one content match");
+        assert_eq!(rows[0].title, "Parser refactor");
+        // The row says what matched; a title hit needs no explanation.
+        let snippet = rows[0].snippet("tokenizer").expect("snippet");
+        assert!(snippet.contains("tokenizer"), "{snippet}");
+        assert!(rows[0].snippet("parser").is_none());
+        // Case does not matter: the filter is folded before it is matched.
+        assert!(rows[0].snippet("FIXED").is_some());
+        app.command("/session search FIXED");
+        for _ in 0..3 {
+            app.tick();
+        }
+        assert_eq!(app.session_picker_count(), 1);
+        app.command("/session search zebra");
+        for _ in 0..3 {
+            app.tick();
+        }
+        assert_eq!(app.session_picker_count(), 0);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A filtered session row that matched on content shows the words that
+    /// matched, and the row math holds on a narrow terminal.
+    #[test]
+    fn a_content_match_shows_its_words_in_the_picker_row() {
+        use crate::session::{Message, Role};
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let dir = crate::temp::unique_dir("yopes-picker-snippet");
+        let mut session = crate::session::Session::new();
+        session.title = "Parser refactor".to_owned();
+        session
+            .messages
+            .push(Message::new(Role::User, "the lexer chokes on braces"));
+        session
+            .messages
+            .push(Message::new(Role::Assistant, "fixed in the tokenizer"));
+        session.save(&dir.join("a.json")).unwrap();
+
+        let mut app = crate::app::test_app();
+        app.sessions_dir = Some(dir.clone());
+        app.command("/session search tokenizer");
+        app.step_session_load();
+        assert_eq!(app.session_picker_count(), 1, "the content match shows up");
+
+        for width in [60u16, 100] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 16)).unwrap();
+            terminal
+                .draw(|frame| crate::ui::draw(frame, &mut app))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let screen: String = (0..16)
+                .map(|row| {
+                    (0..width)
+                        .map(|column| buffer[(column, row)].symbol().to_string())
+                        .collect::<String>()
+                })
+                .collect::<Vec<String>>()
+                .join("\n");
+            assert!(screen.contains("Parser refactor"), "{width}: {screen}");
+            if width >= 60 {
+                assert!(screen.contains("tokenizer"), "{width}: {screen}");
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

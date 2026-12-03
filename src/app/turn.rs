@@ -56,11 +56,13 @@ fn command_is_safe_while_streaming(prompt: &str) -> bool {
         "/help"
             | "/agents"
             | "/skills"
+            | "/tools"
             | "/mcp"
             | "/quit"
             | "/settings"
             | "/goal"
             | "/export"
+            | "/copy"
             | "/stats"
             | "/generate"
             | "/timeline"
@@ -483,6 +485,10 @@ impl App {
                 .as_str()
             {
                 "" | "list" => self.open_session_picker(),
+                "search" | "find" => {
+                    let query = parts.collect::<Vec<_>>().join(" ");
+                    self.open_session_search(&query);
+                }
                 "new" => self.new_session(),
                 "tab" => self.open_tab(),
                 "close" => self.close_tab(),
@@ -499,8 +505,9 @@ impl App {
                 }
                 other => match other.parse::<usize>() {
                     Ok(index) if index >= 1 => self.select_tab(index - 1),
-                    _ => self
-                        .error("Usage: /session list|new|tab|rename <title>|close|next|prev|1-9"),
+                    _ => self.error(
+                        "Usage: /session list|search <words>|new|tab|rename <title>|close|next|prev|1-9",
+                    ),
                 },
             },
             "/provider" => match parts
@@ -570,6 +577,7 @@ impl App {
             }
             "/agents" => self.open_agents_picker(),
             "/skills" => self.show_skills(),
+            "/tools" => self.info(tools::custom_tools_summary()),
             "/mcp" => match parts
                 .next()
                 .unwrap_or_default()
@@ -595,6 +603,7 @@ impl App {
                 self.set_goal(&goal);
             }
             "/compact" => return self.set_compact("now"),
+            "/copy" => return self.copy_reply(parts.next().unwrap_or_default()),
             "/export" => return self.export_session(&parts.collect::<Vec<_>>().join(" ")),
             "/fork" => self.fork_session(),
             "/init" => {
@@ -625,6 +634,56 @@ impl App {
             self.persist_model(model);
             self.info(format!("Model changed to {model}"));
         }
+    }
+
+    /// `/copy [n]`: the newest assistant reply, or the nth one back, as the
+    /// plain text that was written — no Markdown chrome from the transcript.
+    fn copy_reply(&mut self, argument: &str) -> Action {
+        let back = match argument.trim() {
+            "" => 1,
+            other => match other.parse::<usize>() {
+                Ok(value) if value >= 1 => value,
+                _ => {
+                    self.error("Usage: /copy [n] · n counts back from the newest reply");
+                    return Action::None;
+                }
+            },
+        };
+        let replies: Vec<&Message> = self
+            .session
+            .messages
+            .iter()
+            .filter(|message| message.role == Role::Assistant && !message.content.trim().is_empty())
+            .collect();
+        let Some(reply) = replies
+            .len()
+            .checked_sub(back)
+            .and_then(|at| replies.get(at))
+        else {
+            if replies.is_empty() {
+                self.info("No replies to copy yet.");
+            } else {
+                self.error(format!(
+                    "Only {} repl{} in this session · /copy {} copies the newest",
+                    replies.len(),
+                    if replies.len() == 1 { "y" } else { "ies" },
+                    replies.len()
+                ));
+            }
+            return Action::None;
+        };
+        let text = reply.content.trim().to_owned();
+        self.info(format!(
+            "Reply copied ({} lines, {} characters){}",
+            text.lines().count(),
+            text.chars().count(),
+            if back == 1 {
+                String::new()
+            } else {
+                format!(" · {back} back")
+            }
+        ));
+        Action::CopyClipboard(text)
     }
 
     /// `/export [file]`: the transcript as Markdown. With no file it goes to
@@ -1547,6 +1606,35 @@ pub(crate) mod tests {
             sent.content
         );
         assert!(sent.content.contains("fn main() {}"), "{}", sent.content);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_custom_command_becomes_a_turn_carrying_its_body() {
+        let root = crate::temp::unique_dir("yopes-custom-command");
+        std::fs::create_dir_all(root.join(".yopes/commands")).unwrap();
+        std::fs::write(
+            root.join(".yopes/commands/ship.md"),
+            "---\ndescription: Ship the app\n---\nShip $ARGUMENTS now.",
+        )
+        .unwrap();
+        let mut app = test_app();
+        app.working_dir = root.clone();
+        // A name no builtin takes runs the file, with the words substituted.
+        app.input.set("/ship staging".to_owned());
+        let action = app.submit();
+        assert!(matches!(action, Action::Start { .. }), "a turn starts");
+        let sent = app
+            .session
+            .messages
+            .iter()
+            .rfind(|message| message.role == Role::User)
+            .expect("a user message");
+        assert!(
+            sent.content.contains("Ship staging now."),
+            "{}",
+            sent.content
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 

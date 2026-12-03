@@ -29,6 +29,11 @@ pub fn requires_approval(call: &ToolCall) -> bool {
         // A configured MCP server runs its own code, so each call asks.
         return true;
     }
+    if super::custom::is_custom(&call.function.name) {
+        // A custom tool is a shell command the user wrote: the resolved line
+        // is shown, and the first call asks before anything runs.
+        return true;
+    }
     if call.function.name == "talk_to" {
         // A message to another tab can wake that tab's model into a whole
         // new turn, so it spends tokens on the user's account like a

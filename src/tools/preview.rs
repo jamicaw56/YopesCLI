@@ -128,6 +128,14 @@ pub fn preview(call: &ToolCall) -> String {
                 )
             }
         }
+        // A custom tool shows the line it will run, resolved from its
+        // template, so the approval is about what actually executes.
+        name if super::custom::is_custom(name) => {
+            super::custom::command_for(name, &call.function.arguments).map_or_else(
+                |error| format!("{name} · {error:#}"),
+                |line| clip(&line, 160),
+            )
+        }
         _ => clip(call.function.arguments.trim(), 160),
     }
 }
@@ -145,6 +153,9 @@ pub fn target_existed(call: &ToolCall) -> bool {
 }
 
 pub fn command_text(call: &ToolCall) -> Option<String> {
+    if super::custom::is_custom(&call.function.name) {
+        return super::custom::command_for(&call.function.name, &call.function.arguments).ok();
+    }
     if !matches!(
         call.function.name.as_str(),
         "run_command" | "bash_background"

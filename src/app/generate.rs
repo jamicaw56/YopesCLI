@@ -8,14 +8,13 @@ impl App {
     /// `/generate [--model <id>] <prompt>`: ask the image endpoint for one
     /// picture.
     ///
-    /// The model is explicit because an image endpoint has no default worth
-    /// guessing; without `--model` the built-in name is used.
+    /// Without `--model` the connected provider's selected model is used.
     pub(crate) fn generate_image(&mut self, request: &str) -> Action {
         let request = request.trim();
         if request.is_empty() {
             self.info(format!(
                 "Usage: /generate <prompt> · model {} · saved as image-<stamp>.<ext> in the workspace",
-                crate::image_api::DEFAULT_MODEL
+                self.backend.model()
             ));
             return Action::None;
         }
@@ -27,10 +26,7 @@ impl App {
                     return Action::None;
                 }
             },
-            None => (
-                crate::image_api::DEFAULT_MODEL.to_owned(),
-                request.to_owned(),
-            ),
+            None => (self.backend.model().to_owned(), request.to_owned()),
         };
         if prompt.is_empty() {
             self.error("Usage: /generate --model <id> <prompt>");
@@ -161,8 +157,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_command_asks_for_the_default_image_model() {
+    fn the_command_asks_for_the_selected_provider_model() {
         let mut app = crate::app::test_app();
+        app.backend.set_model("flux-1-dev".to_owned());
         match app.command("/generate a red bicycle") {
             Action::GenerateImage {
                 endpoint,
@@ -170,7 +167,7 @@ mod tests {
                 prompt,
                 ..
             } => {
-                assert_eq!(model, crate::image_api::DEFAULT_MODEL);
+                assert_eq!(model, "flux-1-dev");
                 assert_eq!(prompt, "a red bicycle");
                 assert_eq!(
                     endpoint, "https://api.openai.com/v1/images/generations",

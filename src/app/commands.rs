@@ -35,7 +35,7 @@ impl CommandSpec {
     }
 }
 
-pub const COMMANDS: [CommandSpec; 23] = [
+pub const COMMANDS: [CommandSpec; 25] = [
     CommandSpec {
         name: "/help",
         description: "Show keys, commands and the version",
@@ -48,7 +48,7 @@ pub const COMMANDS: [CommandSpec; 23] = [
     },
     CommandSpec {
         name: "/session",
-        description: "Sessions and tabs: list, new, tab, rename, close, next, prev, 1-9",
+        description: "Sessions and tabs: list, search, new, tab, rename, close, next, prev, 1-9",
         argument: Some("action"),
     },
     CommandSpec {
@@ -107,6 +107,11 @@ pub const COMMANDS: [CommandSpec; 23] = [
         argument: None,
     },
     CommandSpec {
+        name: "/tools",
+        description: "List the custom tools in .yopes/tools and what did not load",
+        argument: None,
+    },
+    CommandSpec {
         name: "/mcp",
         description: "MCP servers: list their state, or reload the config",
         argument: Some("action"),
@@ -130,6 +135,11 @@ pub const COMMANDS: [CommandSpec; 23] = [
         name: "/compact",
         description: "Summarize older turns now",
         argument: None,
+    },
+    CommandSpec {
+        name: "/copy",
+        description: "Copy the last reply, or the nth one back, as plain text",
+        argument: Some("n"),
     },
     CommandSpec {
         name: "/export",
@@ -172,7 +182,7 @@ pub(crate) struct Suggestion {
     pub label: String,
     /// What the composer holds after Tab or Enter.
     pub completion: String,
-    pub description: &'static str,
+    pub description: String,
     /// A command runs on Enter; an argument only completes, because the line
     /// is still incomplete.
     pub submit: bool,
@@ -256,6 +266,10 @@ fn argument_words(command: &str, words: &[&str]) -> Vec<(String, &'static str)> 
         ]),
         ("/session", []) => list(&[
             ("list", "Load a saved session"),
+            (
+                "search",
+                "Find a saved session by what was said in it: /session search <words>",
+            ),
             ("new", "Start a fresh session"),
             ("tab", "Open a new tab"),
             ("rename", "Rename this session"),
@@ -299,7 +313,7 @@ pub(crate) fn argument_suggestions(value: &str) -> Vec<Suggestion> {
             Suggestion {
                 label: candidate,
                 completion,
-                description,
+                description: description.to_owned(),
                 submit: false,
             }
         })
@@ -365,18 +379,20 @@ mod tests {
                 "/cd",
                 "/agents",
                 "/skills",
+                "/tools",
                 "/mcp",
                 "/revert",
                 "/timeline",
                 "/goal",
                 "/compact",
+                "/copy",
                 "/export",
                 "/fork",
                 "/init",
                 "/quit",
             ]
         );
-        assert_eq!(command_names("/c"), vec!["/cd", "/compact"]);
+        assert_eq!(command_names("/c"), vec!["/cd", "/compact", "/copy"]);
         assert_eq!(command_names("/m"), vec!["/music", "/models", "/mcp"]);
         assert_eq!(command_names("/n"), vec!["/new"]);
         assert_eq!(command_names("/e"), vec!["/export"]);
@@ -391,11 +407,114 @@ mod tests {
         assert_eq!(command_names("/p"), vec!["/provider"]);
         assert_eq!(command_names("/a"), vec!["/agents"]);
         assert_eq!(command_names("/q"), vec!["/quit"]);
-        assert_eq!(command_names("/t"), vec!["/timeline"]);
+        assert_eq!(command_names("/t"), vec!["/tools", "/timeline"]);
         // The query is matched case-insensitively against the name.
         assert_eq!(command_names("/MO"), vec!["/models"]);
         assert!(command_names("/model gpt").is_empty());
         assert!(command_names("hello").is_empty());
+    }
+
+    #[test]
+    fn tools_reports_the_custom_tools_instead_of_a_usage_error() {
+        let mut app = test_app();
+        app.command("/tools");
+        let notice = app
+            .notice
+            .as_ref()
+            .map(|notice| notice.message.clone())
+            .unwrap_or_default();
+        assert!(notice.to_lowercase().contains("tool"), "{notice}");
+    }
+
+    #[test]
+    fn copy_takes_the_newest_reply_or_the_nth_one_back() {
+        use crate::app::Action;
+        use crate::session::{Message, Role};
+
+        let mut app = test_app();
+        app.command("/copy");
+        assert!(
+            app.notice
+                .as_ref()
+                .is_some_and(|notice| notice.message.contains("No replies")),
+            "{:?}",
+            app.notice.as_ref().map(|notice| &notice.message)
+        );
+
+        app.session.messages.push(Message::new(Role::User, "hi"));
+        app.session
+            .messages
+            .push(Message::new(Role::Assistant, "first answer"));
+        app.session
+            .messages
+            .push(Message::new(Role::Assistant, "second answer"));
+
+        // Bare `/copy` is the newest reply; `n` counts back from it.
+        assert!(matches!(
+            app.command("/copy"),
+            Action::CopyClipboard(ref text) if text == "second answer"
+        ));
+        assert!(matches!(
+            app.command("/copy 2"),
+            Action::CopyClipboard(ref text) if text == "first answer"
+        ));
+        // Past the first reply it says how many there are instead of copying.
+        app.command("/copy 9");
+        assert!(
+            app.notice
+                .as_ref()
+                .is_some_and(|notice| notice.message.contains("Only 2 replies")),
+            "{:?}",
+            app.notice.as_ref().map(|notice| &notice.message)
+        );
+        // A non-number is a usage error, not a crash.
+        app.command("/copy later");
+        assert!(
+            app.notice
+                .as_ref()
+                .is_some_and(|notice| notice.message.contains("Usage: /copy")),
+            "{:?}",
+            app.notice.as_ref().map(|notice| &notice.message)
+        );
+    }
+
+    #[test]
+    fn custom_commands_are_offered_after_the_builtins() {
+        let root = crate::temp::unique_dir("yopes-palette-command");
+        std::fs::create_dir_all(root.join(".yopes/commands")).unwrap();
+        std::fs::write(
+            root.join(".yopes/commands/ship.md"),
+            "---\ndescription: Ship the app\n---\nShip it.",
+        )
+        .unwrap();
+        let mut app = test_app();
+        app.working_dir = root.clone();
+
+        // `/sh` matches no builtin, so the custom command is the only row.
+        app.input.set("/sh".to_owned());
+        let rows = app.palette_matches();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].label, "/ship");
+        assert_eq!(rows[0].description, "Ship the app");
+        assert!(rows[0].submit, "a command row runs on enter");
+
+        // An empty slash keeps every builtin and appends the custom one.
+        app.input.set("/".to_owned());
+        let labels: Vec<String> = app
+            .palette_matches()
+            .into_iter()
+            .map(|row| row.label)
+            .collect();
+        let at = |label: &str| labels.iter().position(|row| row == label);
+        assert_eq!(labels.first().map(String::as_str), Some("/help"));
+        assert!(labels.contains(&"/set [key]".to_owned()), "{labels:?}");
+        assert!(at("/ship").is_some(), "{labels:?}");
+        assert!(
+            at("/ship") > at("/help"),
+            "the custom row comes after: {labels:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
