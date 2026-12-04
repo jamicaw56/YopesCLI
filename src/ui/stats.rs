@@ -14,21 +14,20 @@ pub(super) fn draw_stats(frame: &mut Frame, app: &mut App, area: Rect) {
     };
     // A turn finishing behind the view still moves the numbers.
     view.refresh();
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(accent()))
-        .title_top(Line::styled(
-            " tokens · every run on this machine ",
-            Style::default().fg(accent()).add_modifier(Modifier::BOLD),
-        ))
-        .title_bottom(Line::styled(
-            " esc close · ↑↓ scroll ",
-            Style::default().fg(dim()),
-        ))
-        .padding(Padding::new(2, 2, 1, 1));
-    let inner = block.inner(area);
-    frame.render_widget(Clear, area);
-    frame.render_widget(block, area);
+    let inner = dialog(
+        frame,
+        dialog_area(
+            area,
+            area.width.saturating_sub(8),
+            area.height.saturating_sub(4),
+            24,
+        ),
+        "tokens · every run on this machine",
+        " esc close · ↑↓ scroll ",
+    );
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
 
     let lines = stats_lines(view, usize::from(inner.width));
     let visible = usize::from(inner.height.max(1));

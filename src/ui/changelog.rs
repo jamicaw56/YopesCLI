@@ -9,36 +9,28 @@ const GROUP_PREVIEW: usize = 4;
 /// The post-update changelog popup: the running version's `CHANGELOG.md`
 /// section, counted by kind, grouped, scrolled and small.
 pub(super) fn draw_changelog(frame: &mut Frame, app: &mut App, area: Rect) {
-    let width = area.width.min(76);
-    let height = area.height.min(28);
-    let popup = Rect::new(
-        area.x + area.width.saturating_sub(width) / 2,
-        area.y + area.height.saturating_sub(height) / 2,
-        width,
-        height,
-    );
-    frame.render_widget(Clear, popup);
     let Some(view) = app.changelog.as_mut() else {
         return;
     };
-    let footer = format!(
+    // The window is sized to the release, not to the screen: a two-line
+    // changelog used to open as a 28-row empty box.
+    let lines = popup_lines(&view.section, view.hide_changed, view.expanded);
+    let width = area.width.min(76);
+    let height = (lines.len() as u16)
+        .saturating_add(4)
+        .min(area.height)
+        .min(28);
+    let hints = format!(
         " enter close · ↑↓ scroll · c {} changed · x {} ",
         if view.hide_changed { "show" } else { "hide" },
         if view.expanded { "collapse" } else { "expand" },
     );
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(accent()))
-        .title_top(Line::styled(
-            format!(" {} ", view.title),
-            Style::default().fg(accent()).add_modifier(Modifier::BOLD),
-        ))
-        .title_bottom(Line::styled(footer, Style::default().fg(dim())))
-        .padding(Padding::new(2, 2, 1, 1));
-    let inner = block.inner(popup);
-    frame.render_widget(block, popup);
+    let title = view.title.clone();
+    let inner = dialog(frame, dialog_area(area, width, height, 24), &title, &hints);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
 
-    let lines = popup_lines(&view.section, view.hide_changed, view.expanded);
     let visible = usize::from(inner.height.max(1));
     let max_scroll = lines.len().saturating_sub(visible);
     view.scroll = view.scroll.min(max_scroll);
@@ -94,7 +86,7 @@ fn popup_lines(
         let color = kind_color(group.kind);
         if !group.title.is_empty() {
             lines.push(Line::styled(
-                format!("{} {}", group.kind.symbol(), group.title),
+                group.title.clone(),
                 Style::default().fg(color).add_modifier(Modifier::BOLD),
             ));
         }
@@ -177,10 +169,12 @@ mod tests {
         assert!(screen.contains("+2 added"), "{screen}");
         assert!(screen.contains("~1 fixed"), "{screen}");
         assert!(!screen.contains("only unreleased"), "{screen}");
-        assert_eq!(screen.matches("+ Added").count(), 1, "{screen}");
+        // One heading per group: the chip row already carries the symbol, so
+        // the heading names the kind once.
+        assert_eq!(screen.matches("Added").count(), 1, "{screen}");
         assert!(screen.contains("New thing one"), "{screen}");
         assert!(screen.contains("Bug one"), "{screen}");
-        assert!(screen.contains("· Changed"), "{screen}");
+        assert!(screen.contains("Changed"), "{screen}");
     }
 
     /// The cap hides the tail of a group behind a `+N more` line, `x` lifts

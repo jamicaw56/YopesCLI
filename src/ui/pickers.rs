@@ -54,12 +54,14 @@ pub(super) fn draw_model_picker(frame: &mut Frame, app: &App, picker: &ListPicke
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(dim()))
+        .style(Style::default().bg(surface(10)))
         .title_top(title_top)
         .title_bottom(Line::styled(
             " ↑↓ move · enter switch · tab provider · ctrl+r fetch · esc cancel ",
             Style::default().fg(muted()),
         ));
     let inner = block.inner(popup);
+    frame.render_widget(Clear, popup);
     frame.render_widget(block, popup);
     if inner.width == 0 || inner.height == 0 {
         return;
@@ -179,6 +181,7 @@ pub(super) fn draw_session_picker(frame: &mut Frame, app: &App, picker: &ListPic
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(dim()))
+        .style(Style::default().bg(surface(10)))
         .title_top(Line::styled(
             format!(" sessions · Alt+H{filter_field}{loading_status} "),
             Style::default().fg(accent()).add_modifier(Modifier::BOLD),
@@ -188,6 +191,7 @@ pub(super) fn draw_session_picker(frame: &mut Frame, app: &App, picker: &ListPic
             Style::default().fg(dim()),
         ));
     let inner = block.inner(popup);
+    frame.render_widget(Clear, popup);
     frame.render_widget(block, popup);
     if inner.width == 0 || inner.height == 0 {
         return;
@@ -279,6 +283,7 @@ pub(super) fn draw_revert_picker(frame: &mut Frame, app: &App, picker: &ListPick
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(dim()))
+        .style(Style::default().bg(surface(10)))
         .title_top(Line::styled(
             format!(" revert{filter_field} "),
             Style::default().fg(dim()),
@@ -288,6 +293,7 @@ pub(super) fn draw_revert_picker(frame: &mut Frame, app: &App, picker: &ListPick
             Style::default().fg(dim()),
         ));
     let inner = block.inner(popup);
+    frame.render_widget(Clear, popup);
     frame.render_widget(block, popup);
     if inner.width == 0 || inner.height == 0 {
         return;
@@ -345,6 +351,7 @@ pub(super) fn draw_timeline_picker(frame: &mut Frame, app: &App, picker: &ListPi
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(dim()))
+        .style(Style::default().bg(surface(10)))
         .title_top(Line::styled(
             format!(" timeline{filter_field} "),
             Style::default().fg(dim()),
@@ -354,6 +361,7 @@ pub(super) fn draw_timeline_picker(frame: &mut Frame, app: &App, picker: &ListPi
             Style::default().fg(dim()),
         ));
     let inner = block.inner(popup);
+    frame.render_widget(Clear, popup);
     frame.render_widget(block, popup);
     if inner.width == 0 || inner.height == 0 {
         return;
@@ -422,6 +430,7 @@ pub(super) fn draw_palette(frame: &mut Frame, app: &App, palette: &[Suggestion],
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(dim()))
+        .style(Style::default().bg(surface(10)))
         .title_top(Line::styled(
             format!(
                 " commands {}/{} ",
@@ -435,6 +444,7 @@ pub(super) fn draw_palette(frame: &mut Frame, app: &App, palette: &[Suggestion],
             Style::default().fg(dim()),
         ));
     let inner = block.inner(popup);
+    frame.render_widget(Clear, popup);
     frame.render_widget(block, popup);
     if inner.width == 0 || inner.height == 0 {
         return;

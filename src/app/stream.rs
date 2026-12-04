@@ -500,10 +500,10 @@ impl App {
                         self.session.tasks = tasks;
                         // An empty write deliberately clears the checklist.
                         let message = if count == 0 {
-                            "Cleared the task list; the Progress panel is closed.".to_owned()
+                            "Cleared the task list; the progress panel is closed.".to_owned()
                         } else {
                             format!(
-                                "Stored {count} task{} ({done} done); the Progress panel shows them.",
+                                "Stored {count} task{} ({done} done); the progress panel shows them.",
                                 if count == 1 { "" } else { "s" }
                             )
                         };

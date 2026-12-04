@@ -1,32 +1,23 @@
 use super::*;
 
 pub(super) fn draw_help(frame: &mut Frame, app: &mut App, area: Rect) {
-    let width = area.width.min(68);
-    let height = area.height.min(32);
-    let popup = Rect::new(
-        area.x + area.width.saturating_sub(width) / 2,
-        area.y + area.height.saturating_sub(height) / 2,
-        width,
-        height,
+    // Wide enough for the longest key line: the old 68-column window cut
+    // descriptions mid-word instead of wrapping or ellipsizing.
+    let width = area.width.min(88);
+    // Never flush with the screen edges: the app bar, the tabs and the status
+    // row stay readable around it, so the help is a window, not a takeover.
+    let height = area.height.saturating_sub(4).min(32);
+    // The version lives in the help title: `/set` has no room for a command
+    // that exists only to print one number.
+    let inner = dialog(
+        frame,
+        dialog_area(area, width, height, 24),
+        &format!("help · v{}", crate::update::current_version()),
+        " esc close · ↑↓ scroll ",
     );
-    frame.render_widget(Clear, popup);
-
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(dim()))
-        .title_top(Line::styled(
-            // The version lives in the help title: `/set` has no room for a
-            // command that exists only to print one number.
-            format!(" help · v{} ", crate::update::current_version()),
-            Style::default().fg(accent()).add_modifier(Modifier::BOLD),
-        ))
-        .title_bottom(Line::styled(
-            " esc close · ↑↓ scroll ",
-            Style::default().fg(dim()),
-        ))
-        .padding(Padding::new(2, 2, 1, 1));
-    let inner = block.inner(popup);
-    frame.render_widget(block, popup);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
 
     let mut lines = vec![
         help_section("keys"),
@@ -52,7 +43,7 @@ pub(super) fn draw_help(frame: &mut Frame, app: &mut App, area: Rect) {
         help_row("ctrl+g", "grab image from the clipboard"),
         help_row("right-click", "paste image / text"),
         help_row("click run", "open a subagent's response in the viewer"),
-        help_row("ctrl+p", "fold / unfold the Progress panel"),
+        help_row("ctrl+p", "fold / unfold the progress panel"),
         help_row("ctrl+r", "rename this session"),
         help_row("ctrl+n", "new session"),
         help_row("alt+h", "browse saved sessions"),

@@ -21,6 +21,19 @@ fn landing_hint_row(
 /// How many servers the landing page names before the rest move to `/mcp`.
 const MAX_MCP_ROWS: usize = 4;
 
+/// The command that fixes an empty state, and what it does: the arrow and the
+/// command carry the accent, the explanation stays quiet.
+fn landing_action(command: &'static str, description: &'static str) -> Line<'static> {
+    Line::from(vec![
+        Span::styled("→ ", Style::default().fg(accent())),
+        Span::styled(
+            command,
+            Style::default().fg(accent2()).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(format!("  {description}"), Style::default().fg(muted())),
+    ])
+}
+
 /// The landing page's MCP block: one row per configured server with the state
 /// it reached. Read-only: the client snapshot never starts a server here.
 ///
@@ -213,56 +226,59 @@ pub(super) fn draw_transcript(frame: &mut Frame, app: &mut App, area: Rect) {
     }
 
     if app.session.messages.is_empty() {
-        // The welcome names the model; the working view carries no branding.
+        // The landing page publishes its area like any other transcript: the
+        // ambient sky gets its canvas, and a click lands where it reads.
+        app.transcript_area = Some(inner);
+        // The landing page has a shape: identity, where you are, then either
+        // the one action still missing or the keys that start a session. The
+        // old version opened on the model name and hung six hint rows off it,
+        // so an unconfigured install read as prose instead of a next step.
         let model = app.backend.model_display();
-        let heading = if model.is_empty() {
-            app.backend.provider_label().to_owned()
-        } else {
-            model.to_owned()
+        let provider = app.backend.provider_label();
+        // No wordmark here: the app bar two rows up already carries it, and a
+        // second one made the start screen read as a splash page instead of a
+        // fresh session.
+        let heading = match (model.is_empty(), provider.is_empty()) {
+            (false, _) => model.to_owned(),
+            (true, false) => provider.to_owned(),
+            (true, true) => "yopes".to_owned(),
         };
-        let mut welcome = vec![
-            Line::styled(
-                heading,
-                Style::default()
-                    .fg(crate::theme::current().accent2)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Line::raw(""),
-            // Where the session works: the home directory reads as `~`.
-            Line::styled(
-                format!("workspace  {}", workspace_label(app.working_dir())),
-                Style::default().fg(muted()),
-            ),
-        ];
+        let mut welcome = vec![Line::styled(
+            heading,
+            Style::default().fg(accent2()).add_modifier(Modifier::BOLD),
+        )];
+        welcome.push(Line::styled(
+            workspace_label(app.working_dir()),
+            Style::default().fg(dim()),
+        ));
+        welcome.push(Line::raw(""));
         // Servers the config lists, with the state each one reached: the
         // landing page is where a failed connection shows up without a command.
-        welcome.extend(mcp_rows(inner.width));
-        welcome.push(Line::raw(""));
-        // The startup screen carries no mascot: the workspace line is what the
-        // eye needs, not an animation to watch.
+        let mcp = mcp_rows(inner.width);
+        let listed_mcp = !mcp.is_empty();
+        welcome.extend(mcp);
+        if listed_mcp {
+            welcome.push(Line::raw(""));
+        }
         welcome.push(Line::styled(
             "A quiet place to think out loud.",
             Style::default().fg(text()),
         ));
         welcome.push(Line::raw(""));
+        // One state line, then the command that fixes it: an empty state that
+        // only describes the problem makes the reader hunt for the fix.
         if !app.backend.is_configured() {
             welcome.push(Line::styled(
-                "Custom API provider required — connect your own endpoint.",
-                Style::default().fg(muted()),
+                "● no provider configured",
+                Style::default().fg(warning()).add_modifier(Modifier::BOLD),
             ));
-            welcome.push(Line::styled(
-                "Run /provider connect to configure a custom API provider.",
-                Style::default().fg(muted()),
-            ));
+            welcome.push(landing_action("/provider connect", "add your own endpoint"));
         } else if app.backend.model().is_empty() {
             welcome.push(Line::styled(
-                "No model selected.",
-                Style::default().fg(muted()),
+                "● no model selected",
+                Style::default().fg(warning()).add_modifier(Modifier::BOLD),
             ));
-            welcome.push(Line::styled(
-                "Run /models or /connect to choose a model.",
-                Style::default().fg(muted()),
-            ));
+            welcome.push(landing_action("/models", "choose a model"));
         } else {
             welcome.push(Line::styled(
                 "Type a message to begin.",
@@ -282,6 +298,13 @@ pub(super) fn draw_transcript(frame: &mut Frame, app: &mut App, area: Rect) {
             landing_hint_row("Ctrl+N", "new session", "Ctrl+R", "rename"),
             landing_hint_row("Ctrl+G", "paste image", "F1", "all shortcuts"),
         ]);
+        // Centred in the canvas rather than pinned to its top: the start
+        // screen is a page, and a page floating above a void reads as a
+        // rendering bug.
+        let top = usize::from(inner.height).saturating_sub(welcome.len()) / 2;
+        let mut block = vec![Line::raw(""); top];
+        block.extend(welcome);
+        let welcome = block;
         frame.render_widget(Paragraph::new(welcome).alignment(Alignment::Center), inner);
         return;
     }
@@ -350,7 +373,7 @@ pub(super) fn draw_transcript(frame: &mut Frame, app: &mut App, area: Rect) {
         });
         let last = !followed;
         // A hidden tool leaves no trace in the transcript; its effect shows in
-        // the Progress panel instead.
+        // the progress panel instead.
         if message.role == Role::Tool && call_name.is_some_and(is_hidden_tool) {
             continue;
         }
@@ -384,11 +407,21 @@ pub(super) fn draw_transcript(frame: &mut Frame, app: &mut App, area: Rect) {
                     })
                 })
             });
-        if !slots.is_empty() && !under_calls {
+        // A turn starts with its header rule; that rule is the separation, so
+        // no blank row is spent above it. A label-less stretch (a reply that
+        // resumes after tools) and a loose tool result still get air.
+        let show_label = if message.role == Role::Assistant {
+            let is_first_response = last_speaker.is_none_or(|speaker| speaker == Role::User);
+            let is_end_stream = index + 1 == app.session.messages.len();
+            is_first_response || is_end_stream
+        } else {
+            true
+        };
+        if !slots.is_empty() && !under_calls && (!show_label || message.role == Role::Tool) {
             slots.push(Slot::Line(Line::raw("")));
         }
         let (label, color) = match message.role {
-            Role::User => ("you", muted()),
+            Role::User => ("you", accent2()),
             Role::Tool => ("tool", muted()),
             // The label names the responding model, not the product.
             Role::Assistant => {
@@ -441,13 +474,6 @@ pub(super) fn draw_transcript(frame: &mut Frame, app: &mut App, area: Rect) {
             });
             continue;
         }
-        let show_label = if message.role == Role::Assistant {
-            let is_first_response = last_speaker.is_none_or(|speaker| speaker == Role::User);
-            let is_end_stream = index + 1 == app.session.messages.len();
-            is_first_response || is_end_stream
-        } else {
-            true
-        };
         // From here the current non-tool message is the latest speaker for
         // every later message, including the early-continue paths below.
         last_speaker = Some(message.role);
@@ -455,10 +481,16 @@ pub(super) fn draw_transcript(frame: &mut Frame, app: &mut App, area: Rect) {
             target_slot = Some(slots.len());
         }
         if show_label {
-            slots.push(Slot::Line(Line::styled(
-                label,
-                Style::default().fg(color).add_modifier(Modifier::BOLD),
-            )));
+            // The turn's own stats ride the header rule instead of a faint
+            // line after the reply: one row fewer, and the numbers read as
+            // part of the turn they belong to.
+            let meta = message
+                .usage
+                .filter(|_| {
+                    !has_calls && (!message.content.is_empty() || !message.reasoning.is_empty())
+                })
+                .map(usage_label);
+            slots.push(Slot::Line(turn_header(label, inner.width, color, meta)));
         }
         // A failed request shows its provider message here, where the answer
         // would have been, instead of as a footer notice.
@@ -582,12 +614,6 @@ pub(super) fn draw_transcript(frame: &mut Frame, app: &mut App, area: Rect) {
                 for line in markdown_lines(tail, inner.width) {
                     slots.push(Slot::Line(line));
                 }
-            }
-        }
-        // Stats belong under a finished answer, not under a tool-call turn.
-        if let Some(usage) = message.usage {
-            if (!message.content.is_empty() || !message.reasoning.is_empty()) && !has_calls {
-                slots.push(Slot::Line(usage_line(usage)));
             }
         }
         if let Some(calls) = &message.tool_calls {

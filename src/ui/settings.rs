@@ -4,33 +4,10 @@ use super::*;
 /// right, changed with the arrow keys.
 pub(super) fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
     let width = area.width.min(54);
-    let height = (SETTING_ROWS.len() as u16)
-        .saturating_add(2)
-        .min(area.height);
-    if width < 24 || height < 4 {
-        return;
-    }
-    let popup = Rect::new(
-        area.x + area.width.saturating_sub(width) / 2,
-        area.y + area.height.saturating_sub(height) / 2,
-        width,
-        height,
-    );
-    frame.render_widget(Clear, popup);
-
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(dim()))
-        .title_top(Line::styled(
-            " settings ",
-            Style::default().fg(accent()).add_modifier(Modifier::BOLD),
-        ))
-        .title_bottom(Line::styled(
-            " ↑↓ row · ←→ change · esc close ",
-            Style::default().fg(dim()),
-        ));
-    let inner = block.inner(popup);
-    frame.render_widget(block, popup);
+    // Four rows of frame: two borders and the one-row padding above and below.
+    let height = (SETTING_ROWS.len() as u16).saturating_add(4);
+    let popup = dialog_area(area, width, height, 24);
+    let inner = dialog(frame, popup, "settings", " ↑↓ row · ←→ change · esc close ");
     if inner.width == 0 || inner.height == 0 {
         return;
     }

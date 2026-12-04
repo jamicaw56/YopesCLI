@@ -160,6 +160,7 @@ pub(super) fn draw_agents_viewer(frame: &mut Frame, app: &mut App, area: Rect) {
     }
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
+        .style(Style::default().bg(surface(10)))
         .border_style(Style::default().fg(match agent.status() {
             crate::app::SubagentStatus::Running => accent(),
             crate::app::SubagentStatus::Done => muted(),

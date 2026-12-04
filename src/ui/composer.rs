@@ -2,23 +2,45 @@ use super::*;
 
 pub(super) fn draw_header(frame: &mut Frame, app: &mut App, area: Rect) {
     let inner = padded(area, 2);
-    // The top row is the provider line alone: the window title already says
-    // yopes, and a brand mark parked in the corner read as a stray footer.
-    // The mode, the permission badge and the context load sit in the footer.
+    if inner.width < 12 {
+        return;
+    }
+    // The app bar: the product and the workspace on the left, the live model
+    // and spend on the right. The old header was one right-aligned line with
+    // an empty left half, so the most valuable row on screen said the least.
     let right = header_right(
         app.backend.provider_label(),
         app.backend.model_display(),
         &app.spent_cost(),
-        usize::from(inner.width),
+        usize::from(inner.width).saturating_sub(9),
     );
-    if !right.is_empty() {
-        frame.render_widget(
-            Paragraph::new(right)
-                .alignment(Alignment::Right)
-                .style(Style::default().fg(muted())),
-            inner,
-        );
+    let right_width = UnicodeWidthStr::width(right.as_str()) as u16;
+    let brand_width: u16 = 7; // "◆ yopes"
+    let mut spans = vec![
+        Span::styled("◆ ", Style::default().fg(accent2())),
+        Span::styled(
+            "yopes",
+            Style::default().fg(accent2()).add_modifier(Modifier::BOLD),
+        ),
+    ];
+    let mut used = brand_width;
+    // The workspace drops before the model does: where you are matters, but
+    // which model answers matters more while a turn runs.
+    let room = inner.width.saturating_sub(brand_width + right_width + 3);
+    if room >= 8 {
+        let workspace = truncate(&workspace_label(app.working_dir()), usize::from(room));
+        used += 2 + UnicodeWidthStr::width(workspace.as_str()) as u16;
+        spans.push(Span::styled("  ", Style::default()));
+        spans.push(Span::styled(workspace, Style::default().fg(dim())));
     }
+    if !right.is_empty() {
+        // One line, right-aligned by hand: two paragraphs over one row would
+        // fight over the same cells on a narrow terminal.
+        let gap = inner.width.saturating_sub(used + right_width);
+        spans.push(Span::raw(" ".repeat(usize::from(gap))));
+        spans.push(Span::styled(right, Style::default().fg(muted())));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), inner);
 }
 
 /// The permission badge: the word and the color the footer shows for the
@@ -72,56 +94,6 @@ fn context_label(context: u64, window: u64) -> String {
     format!("ctx {}/{}", format_context(context), format_context(window))
 }
 
-pub(super) fn draw_separator(frame: &mut Frame, area: Rect, step: usize) {
-    let inner = padded(area, 2);
-    if inner.width == 0 {
-        return;
-    }
-    // The rule above the composer: a glow head travels across it every couple
-    // of seconds and the cells near the head lean toward the accent, while a
-    // scatter of dashes reshuffles each frame so the line never reads as a
-    // static border.
-    let (accent2, dim) = {
-        let theme = crate::theme::current();
-        (theme.accent2, theme.dim)
-    };
-    let width = usize::from(inner.width).max(1);
-    // A governed frame draws the rule flat: the glow head is a blend per
-    // column, and a still rule still separates the prompt from the transcript.
-    if perf::motion() >= perf::Motion::Calm {
-        frame.render_widget(
-            Paragraph::new("─".repeat(width)).style(Style::default().fg(dim)),
-            inner,
-        );
-        return;
-    }
-    let head = (step / 2) % width;
-    let mut spans = Vec::with_capacity(width);
-    for column in 0..width {
-        // Circular distance, so the glow wraps instead of pooling at an edge.
-        let distance = column.abs_diff(head).min(width - column.abs_diff(head));
-        let glow = 100usize.saturating_sub(distance * 100 / 10);
-        let glyph = if scramble(step as u64 * 7 + column as u64) % 19 == 0 {
-            "┄"
-        } else {
-            "─"
-        };
-        spans.push(Span::styled(
-            glyph,
-            Style::default().fg(blend(dim, accent2, glow)),
-        ));
-    }
-    frame.render_widget(Paragraph::new(Line::from(spans)), inner);
-}
-
-/// A cheap deterministic-scramble: same seed, same number, different seed,
-/// scattered. No rng dependency for a decorative shimmer.
-fn scramble(seed: u64) -> u64 {
-    let mut value = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-    value ^= value >> 33;
-    value.wrapping_mul(0xff51_afd7_ed55_8ccd) >> 32
-}
-
 /// The color `blend%` of the way from `from` to `to`, per channel.
 pub(super) fn blend(from: Color, to: Color, blend: usize) -> Color {
     let (Color::Rgb(fr, fg, fb), Color::Rgb(tr, tg, tb)) = (from, to) else {
@@ -137,113 +109,50 @@ pub(super) fn blend(from: Color, to: Color, blend: usize) -> Color {
     Color::Rgb(mix(fr, tr), mix(fg, tg), mix(fb, tb))
 }
 
-/// The composer's rounded frame: a top edge fading from the secondary accent
-/// into dim, a bottom edge fading the other way, and side rails at the
-/// midpoint. The input reads as its own card instead of a strip cut off by a
-/// rule, and the fade keeps the corners from shouting.
-fn draw_composer_box(frame: &mut Frame, area: Rect) {
-    if area.width < 6 || area.height < 3 {
-        return;
-    }
-    let (accent, dim) = {
-        let theme = crate::theme::current();
-        (theme.accent2, theme.dim)
-    };
-    let width = usize::from(area.width);
-    let span_w = width - 2;
-    let third = span_w / 3;
-    // One edge, in three faded runs: the same thirds the separator band uses.
-    let mut edge = |corners: (&'static str, &'static str), (from, to): (Color, Color), row: u16| {
-        let mut spans = vec![Span::styled(corners.0, Style::default().fg(from))];
-        for (step, count) in [third, third, span_w - 2 * third].into_iter().enumerate() {
-            if count == 0 {
-                continue;
-            }
-            spans.push(Span::styled(
-                "─".repeat(count),
-                Style::default().fg(blend(from, to, step * 50)),
-            ));
-        }
-        spans.push(Span::styled(corners.1, Style::default().fg(to)));
-        frame.render_widget(
-            Paragraph::new(Line::from(spans)),
-            Rect {
-                y: row,
-                height: 1,
-                ..area
-            },
-        );
-    };
-    edge(("╭", "╮"), (accent, dim), area.y);
-    edge(
-        ("╰", "╯"),
-        (dim, accent),
-        area.y.saturating_add(area.height - 1),
-    );
-    let rail = Style::default().fg(blend(accent, dim, 50));
-    let buffer = frame.buffer_mut();
-    for row in area.y.saturating_add(1)..area.y.saturating_add(area.height - 1) {
-        buffer.set_string(area.x, row, "│", rail);
-        buffer.set_string(area.x + area.width - 1, row, "│", rail);
-    }
-}
-
 pub(super) fn composer_height(app: &App, width: u16, height: u16) -> u16 {
     let content_width = width.saturating_sub(6).max(1);
     let lines = wrapped_line_count(&app.input.with_cursor(), content_width);
     // A short terminal keeps its transcript rows: the composer shrinks first.
-    let max = (height.saturating_sub(6) / 2).clamp(1, 6);
+    let max = (height.saturating_sub(9) / 2).clamp(1, 6);
     (lines as u16).clamp(1, max)
 }
 
 pub(super) fn draw_composer(frame: &mut Frame, app: &mut App, area: Rect) {
-    // The bordered card owns the outer rows and columns; the prompt sits inside
-    // it, still two columns in from the edge.
-    draw_composer_box(frame, area);
-    let inner = Rect {
-        y: area.y.saturating_add(1),
-        height: area.height.saturating_sub(2),
-        ..padded(area, 2)
-    };
-    let columns = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Length(2), Constraint::Min(1)])
-        .split(inner);
-    // The prompt flashes briefly after a send: input registered, turn running.
-    let pulse = match app.send_pulse {
-        Some(mark) => app.spinner.saturating_sub(mark) < 5,
-        None => false,
-    };
-    let (prompt_marker, prompt_style) = if app.tools_mode == ToolsMode::Auto {
-        (
-            // A custom armed-mode marker: reads as "aimed at the target", and
-            // avoids the lightning bolt every other terminal tool uses.
-            "◉",
-            Style::default().fg(warning()).add_modifier(Modifier::BOLD),
-        )
+    if area.width < 8 || area.height == 0 {
+        return;
+    }
+    // A band, not a box: the tint is the field and a single rail marks where
+    // typing starts. The old card cost two extra rows on every frame and
+    // repeated the border the status rule already drew.
+    let bg = surface(7);
+    frame.render_widget(Block::default().style(Style::default().bg(bg)), area);
+    let pulse = matches!(app.send_pulse, Some(mark) if app.spinner.saturating_sub(mark) < 5);
+    let rail_color = if app.tools_mode == ToolsMode::Auto {
+        // The armed permission mode colors the rail: the one cue that matters
+        // before the next keystroke runs commands.
+        warning()
     } else if pulse {
-        (
-            "›",
-            Style::default()
-                .fg(crate::theme::current().accent2)
-                .add_modifier(Modifier::BOLD),
-        )
+        // Input registered, turn running: the rail flashes for half a second.
+        blend(accent2(), text(), 50)
     } else if app.is_busy() {
-        ("›", Style::default().fg(muted()))
+        muted()
     } else {
-        (
-            "›",
-            Style::default()
-                .fg(crate::theme::current().accent2)
-                .add_modifier(Modifier::BOLD),
-        )
+        accent2()
     };
-    frame.render_widget(
-        Paragraph::new(prompt_marker).style(prompt_style),
-        columns[0],
-    );
-
-    let target = columns[1];
+    let rail_x = area.x.saturating_add(2);
+    {
+        let buffer = frame.buffer_mut();
+        for row in area.y..area.y.saturating_add(area.height) {
+            // A thin rail, not the caret's full block: the two bars sit two
+            // columns apart and only the caret is solid.
+            buffer.set_string(rail_x, row, "▏", Style::default().fg(rail_color).bg(bg));
+        }
+    }
+    let target = Rect {
+        x: area.x.saturating_add(4),
+        width: area.width.saturating_sub(6),
+        ..area
+    };
     app.composer_area = Some(target);
     if target.width == 0 || target.height == 0 {
         return;
@@ -260,13 +169,20 @@ pub(super) fn draw_composer(frame: &mut Frame, app: &mut App, area: Rect) {
     } else if before >= app.input_scroll.saturating_add(height) {
         app.input_scroll = before.saturating_add(1).saturating_sub(height);
     }
-    frame.render_widget(
-        Paragraph::new(render_composer_text(
-            &app.input,
+    // An empty prompt teaches the two keys that open everything else, instead
+    // of showing a lone caret on an empty band.
+    let text = if app.input.value.is_empty() && !app.is_busy() {
+        Text::from(Line::from(vec![
             typing_caret(app.spinner, app.typing_tick()),
-        ))
-        .wrap(Wrap { trim: false })
-        .scroll((app.input_scroll.min(u16::MAX as usize) as u16, 0)),
+            Span::styled("  Ask anything", Style::default().fg(dim())),
+        ]))
+    } else {
+        render_composer_text(&app.input, typing_caret(app.spinner, app.typing_tick()))
+    };
+    frame.render_widget(
+        Paragraph::new(text)
+            .wrap(Wrap { trim: false })
+            .scroll((app.input_scroll.min(u16::MAX as usize) as u16, 0)),
         target,
     );
 }
@@ -438,7 +354,7 @@ pub(super) fn draw_progress(frame: &mut Frame, app: &mut App, area: Rect) {
     let mut title = vec![
         Span::styled(format!("{marker} "), Style::default().fg(dim())),
         Span::styled(
-            "Progress ",
+            "progress ",
             Style::default().fg(accent()).add_modifier(Modifier::BOLD),
         ),
         Span::styled(
@@ -474,6 +390,7 @@ pub(super) fn draw_tab_bar(frame: &mut Frame, app: &mut App, area: Rect) {
     let sep_w: u16 = 3; // " │ " between two tabs
     let close_w: u16 = 2; // " ×" after each tab label
     let plus_w: u16 = 3; // " +" opens a tab
+    let prefix_w: u16 = 2; // the active rail, blank on the other tabs
 
     let tab_count = app.tab_count();
     let markers: Vec<String> = (0..tab_count)
@@ -492,7 +409,7 @@ pub(super) fn draw_tab_bar(frame: &mut Frame, app: &mut App, area: Rect) {
         .collect();
     let marker_w = |index: usize| UnicodeWidthStr::width(markers[index].as_str()) as u16;
     let tab_w = |index: usize, label: &str| -> u16 {
-        marker_w(index) + UnicodeWidthStr::width(label) as u16 + close_w
+        prefix_w + marker_w(index) + UnicodeWidthStr::width(label) as u16 + close_w
     };
     let seps = sep_w * tab_count.saturating_sub(1) as u16;
     let full: u16 = (0..tab_count)
@@ -552,6 +469,14 @@ pub(super) fn draw_tab_bar(frame: &mut Frame, app: &mut App, area: Rect) {
             spans.push(Span::styled(" │ ", Style::default().fg(dim())));
             cursor += sep_w;
         }
+        // The active session owns a rail instead of a brighter word alone: a
+        // tab row reads as a set of chips, one of them lit.
+        let prefix = if index == active { "▌ " } else { "  " };
+        spans.push(Span::styled(
+            prefix,
+            Style::default().fg(if index == active { accent() } else { dim() }),
+        ));
+        cursor += prefix_w;
         if !markers[index].is_empty() {
             let marker_style = if app.tab_busy(index) && !app.tab_streaming(index) {
                 Style::default().fg(warning()).add_modifier(Modifier::BOLD)
@@ -611,54 +536,14 @@ fn token_label(spent: Option<(u64, u64)>) -> String {
 }
 
 pub(super) fn draw_footer(frame: &mut Frame, app: &mut App, area: Rect) {
-    // The footer owns its own band, split off the composer by a hairline rule:
-    // the prompt card ends above, and the status row starts under the rule.
-    let band = padded(area, 2);
-    if band.height == 0 || band.width == 0 {
+    // One status row under the prompt band: the live turn on the left, the
+    // mode, permission and load on the right. The old footer carried its own
+    // rule on top of the separator rule, so two hairlines bracketed one input.
+    let inner = padded(area, 2);
+    if inner.height == 0 || inner.width == 0 {
         return;
     }
-    frame.render_widget(
-        Block::default().style(Style::default().bg(blend(
-            backdrop_base(&crate::theme::current()),
-            accent(),
-            4,
-        ))),
-        area,
-    );
-    frame.render_widget(
-        Paragraph::new("─".repeat(usize::from(band.width))).style(Style::default().fg(blend(
-            dim(),
-            accent(),
-            12,
-        ))),
-        Rect::new(band.x, band.y, band.width, 1),
-    );
-    // Scrolled away from the live output: the rule's right end becomes the way
-    // back. It sits on the rule rather than the status row, so it never fights
-    // a retry, a running tool or a notice for the same cells.
     app.tail_hint_area = None;
-    if app.scrolled_back() {
-        let hint = format!(" ↓ {} more · ctrl+end ", app.hidden_below);
-        let width = u16::try_from(UnicodeWidthStr::width(hint.as_str())).unwrap_or(u16::MAX);
-        if width > 0 && width < band.width {
-            let area = Rect::new(band.x + band.width - width, band.y, width, 1);
-            frame.render_widget(
-                Paragraph::new(hint)
-                    .alignment(Alignment::Right)
-                    .style(Style::default().fg(accent2()).add_modifier(Modifier::BOLD)),
-                area,
-            );
-            app.tail_hint_area = Some(area);
-        }
-    }
-    let inner = Rect {
-        y: band.y.saturating_add(1),
-        height: band.height.saturating_sub(1),
-        ..band
-    };
-    if inner.height == 0 {
-        return;
-    }
     let context = app.context_tokens();
     let window = app
         .model_context_window()
@@ -682,30 +567,56 @@ pub(super) fn draw_footer(frame: &mut Frame, app: &mut App, area: Rect) {
         .as_ref()
         .map(|label| gap + UnicodeWidthStr::width(label.as_str()) as u16)
         .unwrap_or(0);
-    // The mode and the badge never drop, and the token arrows outrank the goal
-    // and the context load: the numbers the user is watching move first, and
-    // the narrow-terminal squeeze takes the goal, then the context load.
-    let fixed = mode_w + gap + badge_w;
-    let keep_tokens = tokens_cost > 0 && fixed + tokens_cost <= inner.width;
-    let keep_ctx =
-        ctx_cost > 0 && fixed + if keep_tokens { tokens_cost } else { 0 } + ctx_cost <= inner.width;
-    let keep_goal = goal_cost > 0
-        && fixed
+    // Scrolled away from the live output: the way back joins the right side
+    // of the row. It outranks the load numbers — the reader came here for the
+    // history, not for the context meter — but never the mode or the
+    // permission badge: those say what the next keypress may run.
+    let hint = app
+        .scrolled_back()
+        .then(|| format!("↓ {} more · ctrl+end", app.hidden_below))
+        .filter(|hint| UnicodeWidthStr::width(hint.as_str()) as u16 + 12 < inner.width);
+    let hint_width = hint
+        .as_ref()
+        .map(|hint| UnicodeWidthStr::width(hint.as_str()) as u16)
+        .unwrap_or(0);
+    let hint_cost = if hint.is_some() { hint_width + gap } else { 0 };
+    // The mode and the badge never drop. The token arrows outrank the goal and
+    // the context load, and the narrow-terminal squeeze takes the goal, then
+    // the context load, in that order.
+    let base = mode_w + gap + badge_w + hint_cost;
+    let keep_goal = goal_cost > 0 && base + goal_cost <= inner.width;
+    let keep_tokens = tokens_cost > 0
+        && base + if keep_goal { goal_cost } else { 0 } + tokens_cost <= inner.width;
+    let keep_ctx = ctx_cost > 0
+        && base
+            + if keep_goal { goal_cost } else { 0 }
             + if keep_tokens { tokens_cost } else { 0 }
-            + if keep_ctx { ctx_cost } else { 0 }
-            + goal_cost
+            + ctx_cost
             <= inner.width;
-    let right_width = (fixed
+    let right_width = (base
         + if keep_goal { goal_cost } else { 0 }
         + if keep_tokens { tokens_cost } else { 0 }
         + if keep_ctx { ctx_cost } else { 0 })
     .min(inner.width);
     let columns = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Min(0), Constraint::Length(right_width)])
+        .constraints([
+            Constraint::Min(0),
+            Constraint::Length(2),
+            Constraint::Length(right_width),
+        ])
         .split(inner);
 
-    let mut spans = vec![
+    let mut spans: Vec<Span<'static>> = vec![];
+    if let Some(hint) = &hint {
+        spans.push(Span::styled(
+            hint.clone(),
+            Style::default().fg(accent2()).add_modifier(Modifier::BOLD),
+        ));
+        app.tail_hint_area = Some(Rect::new(columns[2].x, columns[2].y, hint_width, 1));
+        spans.push(Span::styled(" · ", Style::default().fg(dim())));
+    }
+    spans.extend([
         Span::styled(
             mode,
             Style::default()
@@ -714,7 +625,7 @@ pub(super) fn draw_footer(frame: &mut Frame, app: &mut App, area: Rect) {
         ),
         Span::styled(" · ", Style::default().fg(dim())),
         Span::styled(badge, badge_style),
-    ];
+    ]);
     if keep_goal && let Some(goal) = goal {
         spans.push(Span::styled(" · ", Style::default().fg(dim())));
         spans.push(Span::styled(goal, Style::default().fg(accent2())));
@@ -727,7 +638,7 @@ pub(super) fn draw_footer(frame: &mut Frame, app: &mut App, area: Rect) {
         spans.push(Span::styled(" · ", Style::default().fg(dim())));
         spans.push(Span::styled(ctx, Style::default().fg(muted())));
     }
-    frame.render_widget(Paragraph::new(Line::from(spans)), columns[1]);
+    frame.render_widget(Paragraph::new(Line::from(spans)), columns[2]);
 
     // The live row animates by light, not by a spinning glyph: the status
     // word is swept and the dot beside it breathes, so nothing on this row
@@ -827,9 +738,18 @@ pub(super) fn draw_footer(frame: &mut Frame, app: &mut App, area: Rect) {
             }),
         ));
     }
-    // An idle row stays empty: the mode dot and the permission badge already
-    // sit in the header and the footer, and the shortcut hints live in F1
-    // help. A notice or an in-flight turn still speaks here.
+    // An idle row teaches the two keys that open everything else instead of
+    // staying blank: the status row is always on screen, so it is the one
+    // place a hint never costs the conversation a line.
+    if live.is_empty() {
+        live.push(Span::styled(
+            "enter send · / commands · F1 help",
+            Style::default().fg(dim()),
+        ));
+    }
+    // The live line stops with an ellipsis before the numbers on the right:
+    // a long provider reason cannot run into the context load.
+    let live = clip_spans(&live, columns[0].width);
     frame.render_widget(Paragraph::new(Line::from(live)), columns[0]);
 }
 
@@ -890,39 +810,6 @@ mod tests {
         assert_eq!(header_right("p", "m", "", 200), "p · m");
     }
 
-    /// The rule above the prompt keeps its glow at full speed and goes flat
-    /// when frames get expensive: same separation, no blend per column.
-    #[test]
-    fn the_separator_rule_settles_when_frames_get_expensive() {
-        use ratatui::{Terminal, backend::TestBackend};
-
-        let draw = |level| {
-            crate::perf::with_motion(level, || {
-                let mut terminal = Terminal::new(TestBackend::new(60, 3)).unwrap();
-                terminal
-                    .draw(|frame| super::draw_separator(frame, frame.area(), 7))
-                    .unwrap();
-                (0..60)
-                    .map(|column| terminal.backend().buffer()[(column, 0)].fg)
-                    .collect::<Vec<ratatui::style::Color>>()
-            })
-        };
-
-        // Full: the glow walks, so the columns differ from each other.
-        let full = draw(crate::perf::Motion::Full);
-        let distinct = full.iter().collect::<std::collections::HashSet<_>>().len();
-        assert!(distinct > 2, "the glow head draws a gradient: {distinct}");
-
-        // Calm: one flat rule, so every painted cell shares the dim color (the
-        // two padding columns on each side stay untouched).
-        let calm = draw(crate::perf::Motion::Calm);
-        let painted: std::collections::HashSet<_> = calm
-            .iter()
-            .filter(|color| **color != ratatui::style::Color::Reset)
-            .collect();
-        assert_eq!(painted.len(), 1, "a governed rule is one color: {calm:?}");
-    }
-
     /// Reading history says how much is below, and Ctrl+End comes back.
     #[test]
     fn a_scrolled_up_view_says_how_much_is_below_and_ctrl_end_returns() {
@@ -970,7 +857,14 @@ mod tests {
             .draw(|frame| crate::ui::draw(frame, &mut app))
             .unwrap();
         let header = screen_row(&terminal, 0);
-        assert_eq!(header.trim(), expected);
+        assert!(
+            header.trim_end().ends_with(&expected),
+            "the model line closes the app bar: {header}"
+        );
+        assert!(
+            header.trim_start().starts_with("◆ yopes"),
+            "the app bar lost its identity: {header}"
+        );
         assert!(!header.chars().any(|c| "▁▃▅█".contains(c)), "{header}");
     }
 
@@ -1030,12 +924,8 @@ mod tests {
         terminal
             .draw(|frame| crate::ui::draw(frame, &mut app))
             .unwrap();
-        // The footer band is the last two rows: a hairline rule, then status.
-        let rule = screen_row(&terminal, 22);
-        assert!(
-            rule.trim().chars().all(|cell| cell == '─') && rule.contains('─'),
-            "the footer has no rule of its own: {rule}"
-        );
+        // The status row is the last row of the shell: no rule above it, the
+        // prompt band takes that space back for the conversation.
         let footer = screen_row(&terminal, 23);
         assert!(
             footer.contains("ctx "),
@@ -1053,22 +943,33 @@ mod tests {
 
     #[test]
     fn the_status_footer_is_separated_from_the_prompt() {
-        use ratatui::{Terminal, backend::TestBackend};
+        use ratatui::{Terminal, backend::TestBackend, style::Color};
 
         let mut app = crate::app::test_app();
         let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
         terminal
             .draw(|frame| crate::ui::draw(frame, &mut app))
             .unwrap();
-        let rule = screen_row(&terminal, 22);
+        // The prompt band is tinted and rail-marked; the status row under it
+        // is not, so the two zones separate without a rule between them.
+        let prompt = screen_row(&terminal, 22);
         assert!(
-            rule.trim().chars().all(|cell| cell == '─') && rule.contains('─'),
-            "{rule}"
+            prompt.chars().nth(2) == Some('▏'),
+            "the prompt rail is missing: {prompt}"
+        );
+        assert_ne!(
+            terminal.backend().buffer()[(5, 22)].bg,
+            Color::Reset,
+            "the prompt band is not tinted: {prompt}"
         );
         let footer = screen_row(&terminal, 23);
         assert!(!footer.contains("Alt+H sessions"));
         assert!(footer.contains("build"), "{footer}");
         assert!(footer.contains("[ON]"), "{footer}");
+        assert!(
+            footer.trim_start().starts_with("enter send"),
+            "the idle status row teaches the keys: {footer}"
+        );
     }
 
     #[test]
@@ -1120,10 +1021,10 @@ mod tests {
             .collect()
     }
 
-    /// The composer card: rounded corners on the outer rows, side rails, and
-    /// the prompt still drawn inside the frame.
+    /// The prompt is a tinted band with one rail: no box, no border rows, and
+    /// the click map still covers the text it draws.
     #[test]
-    fn the_composer_sits_in_a_bordered_card() {
+    fn the_composer_is_a_band_with_one_rail() {
         use ratatui::{Terminal, backend::TestBackend};
 
         let mut app = crate::app::test_app();
@@ -1135,20 +1036,25 @@ mod tests {
         let rows = (0..24)
             .map(|row| screen_row(&terminal, row))
             .collect::<Vec<_>>();
-        let card = rows
+        let prompt = rows
             .iter()
-            .position(|row| row.starts_with("╭") && row.ends_with("╮"))
-            .unwrap_or_else(|| panic!("no card top: {rows:#?}"));
-        assert!(rows[card + 1].contains("hello"), "{}", rows[card + 1]);
-        assert!(rows[card + 1].starts_with('│') && rows[card + 1].ends_with('│'));
+            .position(|row| row.contains("hello"))
+            .unwrap_or_else(|| panic!("no prompt: {rows:#?}"));
         assert!(
-            rows[card + 2].starts_with("╰") && rows[card + 2].ends_with("╯"),
-            "{}",
-            rows[card + 2]
+            prompt as u16 >= 22,
+            "the prompt sits in the dock: {rows:#?}"
         );
-        // The click map covers the framed text rows, not the border rows.
+        assert!(rows[prompt].contains('▏'), "{}", rows[prompt]);
+        // Nothing boxed the prompt: no corners anywhere in the bottom dock.
+        for row in &rows[prompt.saturating_sub(1)..] {
+            assert!(
+                !row.contains('╭') && !row.contains('╰') && !row.contains('│'),
+                "the prompt still has a frame: {row}"
+            );
+        }
+        // The click map covers the text band, not a border row.
         let area = app.composer_area.expect("composer area");
-        assert_eq!(u16::from(area.y), card as u16 + 1);
+        assert_eq!(u16::from(area.y), prompt as u16);
     }
 
     #[test]
@@ -1202,7 +1108,7 @@ mod tests {
             !followed.contains("task-0"),
             "finished work crowds out the current task: {followed}"
         );
-        assert!(followed.contains("Progress 5/10"), "{followed}");
+        assert!(followed.contains("progress 5/10"), "{followed}");
 
         app.progress_scroll = Some(0);
         terminal

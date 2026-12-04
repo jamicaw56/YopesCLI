@@ -27,6 +27,7 @@ mod approval;
 mod changelog;
 mod composer;
 mod connect;
+mod dialog;
 mod glow;
 mod help;
 mod markdown;
@@ -38,8 +39,8 @@ mod stats;
 mod transcript;
 
 use self::{
-    agents::*, approval::*, changelog::*, composer::*, connect::*, glow::*, help::*, music::*,
-    pickers::*, settings::*, stats::*, transcript::*,
+    agents::*, approval::*, changelog::*, composer::*, connect::*, dialog::*, glow::*, help::*,
+    music::*, pickers::*, settings::*, stats::*, transcript::*,
 };
 
 /// How a `read_file` result surfaces in the transcript: quiet. The header and
@@ -65,7 +66,7 @@ fn read_result_summary(result: &str) -> Option<(String, Vec<String>)> {
 }
 
 /// Tools whose call and result stay out of the transcript: their effect is
-/// already visible in the Progress panel.
+/// already visible in the progress panel.
 fn is_hidden_tool(name: &str) -> bool {
     matches!(name, "todo_write")
 }
@@ -114,6 +115,14 @@ fn backdrop_base(theme: &crate::theme::Theme) -> Color {
     } else {
         Color::Rgb(9, 11, 19)
     }
+}
+
+/// A lifted backdrop tone: the surface the prompt band and the modal panels
+/// sit on. Derived from the active palette instead of a new theme field, so
+/// every built-in theme gets the same relationship between canvas and panel.
+fn surface(amount: usize) -> Color {
+    let theme = crate::theme::current();
+    blend(backdrop_base(&theme), theme.accent, amount)
 }
 
 /// The color of one backdrop row: the sky gradient under `auto`, the theme's
@@ -273,9 +282,16 @@ fn draw_backdrop(frame: &mut Frame, area: Rect) {
 /// Under load this paints less rather than differently: `Calm` freezes the
 /// fall where it is (the sky keeps its weather, the drops stop moving), and
 /// `Still` leaves the grid off the frame entirely.
-fn draw_backdrop_glyphs(frame: &mut Frame, area: Rect, phase: usize) {
+fn draw_backdrop_glyphs(frame: &mut Frame, area: Rect, canvas: Rect, phase: usize) {
     let motion = motion();
     if motion == Motion::Still {
+        return;
+    }
+    // The canvas is where the eye rests: the transcript, not the chrome. A
+    // glyph outside it (a header, a prompt, a status row) would read as a
+    // smudge on the text it sits next to.
+    let canvas = canvas.intersection(area);
+    if canvas.width == 0 || canvas.height == 0 {
         return;
     }
     // A still sky: one frozen phase instead of a moving one costs the same
@@ -292,23 +308,35 @@ fn draw_backdrop_glyphs(frame: &mut Frame, area: Rect, phase: usize) {
     let columns = usize::from(area.width);
     let sun = sun_glow(sky.as_ref(), rows, columns);
     let buffer = frame.buffer_mut();
-    for y in 0..rows {
+    for screen_y in canvas.y..canvas.y.saturating_add(canvas.height) {
+        let y = usize::from(screen_y.saturating_sub(area.y));
         let color = backdrop_row(&theme, sky.as_ref(), rows, y);
         let position = y * 100 / rows.max(1);
-        for x in 0..columns {
+        // A row that carries text belongs to the conversation, not the sky:
+        // one glyph check for the row beats a per-cell neighbour scan.
+        let text_row = (canvas.x..canvas.x.saturating_add(canvas.width)).any(|screen_x| {
+            buffer
+                .cell((screen_x, screen_y))
+                .is_some_and(|cell| cell.symbol() != " ")
+        });
+        if text_row {
+            continue;
+        }
+        for screen_x in canvas.x..canvas.x.saturating_add(canvas.width) {
+            let x = usize::from(screen_x.saturating_sub(area.x));
             // A blank cell wedged between glyphs belongs to a text line: the
             // grid stays out of it, so no dot lands between two words.
             let neighbour_text = |dx: isize| {
-                let at = x as isize + dx;
-                (at >= 0 && at < columns as isize)
+                let at = screen_x as isize + dx;
+                (at >= area.x as isize && at < (area.x + area.width) as isize)
                     && buffer
-                        .cell((at as u16, y as u16))
+                        .cell((at as u16, screen_y))
                         .is_some_and(|cell| cell.symbol() != " ")
             };
             if neighbour_text(-1) || neighbour_text(1) {
                 continue;
             }
-            let Some(cell) = buffer.cell_mut((x as u16, y as u16)) else {
+            let Some(cell) = buffer.cell_mut((screen_x, screen_y)) else {
                 continue;
             };
             // Text, a wide glyph's tail, or a widget's own foreground or
@@ -345,6 +373,31 @@ pub(super) fn spans_width(spans: &[Span<'_>]) -> usize {
         .iter()
         .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
         .sum()
+}
+
+/// Cut a styled run to `width` display columns, ending it with an ellipsis
+/// when something was dropped. A status line that shares its row with the
+/// load numbers must stop cleanly instead of bleeding into them.
+pub(super) fn clip_spans(spans: &[Span<'static>], width: u16) -> Vec<Span<'static>> {
+    let limit = usize::from(width);
+    let mut out: Vec<Span<'static>> = Vec::new();
+    let mut used = 0usize;
+    for span in spans {
+        let span_width = UnicodeWidthStr::width(span.content.as_ref());
+        if used + span_width <= limit {
+            used += span_width;
+            out.push(span.clone());
+            continue;
+        }
+        let room = limit.saturating_sub(used);
+        if room >= 2 {
+            out.push(Span::styled(truncate(&span.content, room), span.style));
+        } else if room == 1 {
+            out.push(Span::styled("…", Style::default().fg(dim())));
+        }
+        break;
+    }
+    out
 }
 
 /// Rows of command text shown in the approval prompt before it stops.
@@ -448,11 +501,13 @@ fn workspace_label(path: &std::path::Path) -> String {
             return if rest.as_os_str().is_empty() {
                 "~".to_owned()
             } else {
-                format!("~/{}", rest.display())
+                // Windows paths read as `~\Desktop\...` otherwise, which looks
+                // like an escape sequence in the app bar.
+                format!("~/{}", rest.display()).replace('\\', "/")
             };
         }
     }
-    path.display().to_string()
+    path.display().to_string().replace('\\', "/")
 }
 
 /// The streaming caret alternates on a ~300ms cadence driven by the 100ms
@@ -489,7 +544,6 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 .style(Style::default().fg(muted())),
             area,
         );
-        draw_backdrop_glyphs(frame, area, app.spinner);
         return;
     }
 
@@ -499,7 +553,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let timeline_picker = app.timeline_picker.clone();
     let agents_picker = app.agents_picker.clone();
     let connect_open = app.connect_open();
-    // The Progress panel steps aside once every task is done: a finished
+    // The progress panel steps aside once every task is done: a finished
     // checklist means finished work, not a panel parked over the composer.
     let tasks = app.session.tasks.iter().any(|task| !task.done);
     let palette = if app.show_help
@@ -555,7 +609,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let popup_height =
         palette_height + picker_height + revert_height + timeline_height + agents_height;
     let dock_height = popup_height.max(connect_height);
-    let composer_height = composer_height(app, area.width, area.height).saturating_add(2);
+    let composer_height = composer_height(app, area.width, area.height);
     let progress_height = if tasks {
         if app.progress_collapsed {
             1
@@ -567,21 +621,23 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         0
     };
 
-    let mut constraints = vec![Constraint::Length(1)];
-    // The session tabs get their own row under the header, so a full set of
-    // them never squeezes the footer's badge and context load.
-    constraints.push(Constraint::Length(1));
-    constraints.push(Constraint::Min(2));
+    // The shell: an app bar, the session tabs, the conversation, then one
+    // dock (prompt band plus status row) at the bottom. No rule sandwiches
+    // the input: the prompt's own tint separates it from the canvas, so an
+    // empty prompt costs two rows instead of six.
+    let mut constraints = vec![
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(2),
+    ];
     if dock_height > 0 {
         constraints.push(Constraint::Length(dock_height));
     }
     if progress_height > 0 {
         constraints.push(Constraint::Length(progress_height));
     }
-    constraints.push(Constraint::Length(1));
     constraints.push(Constraint::Length(composer_height));
-    // The footer band: a hairline rule plus the status row.
-    constraints.push(Constraint::Length(2));
+    constraints.push(Constraint::Length(1));
 
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -661,12 +717,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if progress_height > 0 {
         draw_progress(frame, app, chunks[index]);
         index += 1;
-    } else if dock_height == 0 {
-        draw_separator(frame, chunks[index], app.spinner);
     }
-    // The separator slot is reserved even when an overlay or the panel takes
-    // that row instead.
-    index += 1;
     draw_composer(frame, app, chunks[index]);
     draw_footer(frame, app, chunks[index + 1]);
 
@@ -687,7 +738,14 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     } else if app.subagent_view.is_some() {
         draw_agents_viewer(frame, app, area);
     }
-    draw_backdrop_glyphs(frame, area, app.spinner);
+    // The ambient sky stays in the conversation canvas: the chrome is solid,
+    // and a row that carries text is never decorated.
+    draw_backdrop_glyphs(
+        frame,
+        area,
+        app.transcript_area.unwrap_or_default(),
+        app.spinner,
+    );
 }
 
 fn truncate(text: &str, width: usize) -> String {
@@ -757,8 +815,8 @@ pub(super) fn fit_to(text: &str, width: usize) -> String {
     }
 }
 
-/// The muted stats line under a finished reply: tokens out, then how long.
-fn usage_line(usage: Usage) -> Line<'static> {
+/// The stats a finished reply carries: tokens out, then how long.
+fn usage_label(usage: Usage) -> String {
     let mut text = format!("out {}", format_tokens(usage.completion_tokens));
     let seconds = usage.elapsed_ms as f64 / 1000.0;
     if usage.elapsed_ms > 0 {
@@ -770,7 +828,42 @@ fn usage_line(usage: Usage) -> Line<'static> {
     if let Some(rate) = usage.tokens_per_second() {
         text.push_str(&format!(" · {rate:.0} t/s"));
     }
-    Line::styled(text, Style::default().fg(muted()))
+    text
+}
+
+/// A turn header: the speaker's rail, the name, then a rule that runs to the
+/// edge. A finished reply's stats ride the rule's right end, where they belong
+/// to the turn instead of floating under it as one more faint line.
+///
+/// The rule replaces the blank row that used to separate turns: the same
+/// amount of screen, but the boundary between one voice and the next is now
+/// visible at a glance.
+fn turn_header(role: &str, width: u16, rail: Color, meta: Option<String>) -> Line<'static> {
+    let role_width = UnicodeWidthStr::width(role);
+    let head = 2 + role_width + 1; // "▌ " + role + " "
+    let meta =
+        meta.filter(|meta| UnicodeWidthStr::width(meta.as_str()) + head + 6 <= usize::from(width));
+    let meta_cost = meta
+        .as_ref()
+        .map(|meta| 1 + UnicodeWidthStr::width(meta.as_str()))
+        .unwrap_or(0);
+    let fill = usize::from(width).saturating_sub(head + meta_cost);
+    let mut spans = vec![
+        Span::styled("▌ ", Style::default().fg(rail)),
+        Span::styled(
+            role.to_owned(),
+            Style::default().fg(text()).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" ", Style::default().fg(dim())),
+    ];
+    if fill > 0 {
+        spans.push(Span::styled("─".repeat(fill), Style::default().fg(dim())));
+    }
+    if let Some(meta) = meta {
+        spans.push(Span::styled(" ", Style::default().fg(dim())));
+        spans.push(Span::styled(meta, Style::default().fg(muted())));
+    }
+    Line::from(spans)
 }
 
 /// Thinking above a reply: every dim line while streaming or expanded, and
@@ -1004,6 +1097,48 @@ mod tests {
             .iter()
             .map(|span| span.content.as_ref())
             .collect()
+    }
+
+    /// A turn header fills its width exactly, and a narrow one drops the meta
+    /// instead of wrapping the rule onto a second row.
+    #[test]
+    fn turn_headers_fill_the_row_and_drop_the_meta_when_narrow() {
+        use super::turn_header;
+
+        let theme = crate::theme::current();
+        let wide = turn_header(
+            "gpt-4o",
+            60,
+            theme.accent,
+            Some("out 1.2k · 4.2s".to_owned()),
+        );
+        let text = text_of(&wide);
+        assert_eq!(text.chars().count(), 60, "{text}");
+        assert!(text.starts_with("▌ gpt-4o ─"), "{text}");
+        assert!(text.ends_with("out 1.2k · 4.2s"), "{text}");
+
+        let narrow = turn_header("gpt-4o", 20, theme.accent, Some("out 1.2k".to_owned()));
+        let text = text_of(&narrow);
+        assert_eq!(text.chars().count(), 20, "{text}");
+        assert!(
+            !text.contains("out"),
+            "the meta still crowds the row: {text}"
+        );
+    }
+
+    /// A status line cut to its column ends with an ellipsis, never mid-word
+    /// against the numbers that follow it.
+    #[test]
+    fn a_clipped_status_line_ends_with_an_ellipsis() {
+        use ratatui::text::Span;
+
+        let spans = vec![Span::raw("abcdefghij"), Span::raw("klmno")];
+        let clipped = super::clip_spans(&spans, 8);
+        let text: String = clipped.iter().map(|span| span.content.as_ref()).collect();
+        assert_eq!(text, "abcdefg…");
+        // A line that fits is untouched.
+        let whole = super::clip_spans(&spans, 20);
+        assert_eq!(whole.len(), 2);
     }
 
     #[test]

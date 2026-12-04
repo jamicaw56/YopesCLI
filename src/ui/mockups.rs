@@ -329,3 +329,87 @@ fn mockup_j_changelog() {
     let body = capture(&mut app, 100, 34);
     write("13-changelog", &body);
 }
+
+/// The landing page: identity, state, and the keys that start a session.
+#[test]
+fn mockup_k_landing() {
+    if !enabled() {
+        return;
+    }
+    let mut app = crate::app::test_app();
+    let body = capture(&mut app, 100, 30);
+    write("14-landing", &body);
+}
+
+/// The help window, now drawn by the shared modal component.
+#[test]
+fn mockup_l_help() {
+    if !enabled() {
+        return;
+    }
+    let mut app = crate::app::test_app();
+    app.show_help = true;
+    let body = capture(&mut app, 100, 30);
+    write("15-help", &body);
+}
+
+/// `/stats`: the token ledger in the same window shape as the other modals.
+#[test]
+fn mockup_m_stats() {
+    if !enabled() {
+        return;
+    }
+    let mut app = crate::app::test_app();
+    app.command("/stats");
+    let body = capture(&mut app, 100, 30);
+    write("16-stats", &body);
+}
+
+/// A narrow terminal: the app bar, the status row and the prompt all have to
+/// shed segments without overlapping.
+#[test]
+fn mockup_n_narrow() {
+    if !enabled() {
+        return;
+    }
+    let mut app = crate::app::test_app();
+    app.session.messages.push(Message::new(
+        crate::session::Role::User,
+        "summarize the last commit in one line",
+    ));
+    app.session.messages.push(Message::new(
+        crate::session::Role::Assistant,
+        "The parser now keeps hunk headers on an insertion or deletion.",
+    ));
+    app.retry = Some(crate::app::RetryNotice {
+        attempt: 2,
+        delay_secs: 9,
+        reason: "provider returned 502: upstream temporarily unavailable".to_owned(),
+        since: std::time::Instant::now(),
+    });
+    let body = capture(&mut app, 58, 18);
+    write("17-narrow", &body);
+}
+
+/// The command palette docked above the prompt, and the progress panel with
+/// live tasks: the two rows the dock owns in the new shell.
+#[test]
+fn mockup_o_palette_and_tasks() {
+    if !enabled() {
+        return;
+    }
+    let mut app = crate::app::test_app();
+    app.session.messages.push(Message::new(
+        crate::session::Role::User,
+        "rebuild the transcript windowing",
+    ));
+    app.input.set("/".to_owned());
+    app.session.tasks = (0..3)
+        .map(|index| crate::session::TaskState {
+            text: format!("task {} of the redesign", index + 1),
+            done: index == 0,
+        })
+        .collect();
+    let body = capture(&mut app, 96, 30);
+    write("18-palette-tasks", &body);
+}

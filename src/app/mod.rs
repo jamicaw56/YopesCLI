@@ -448,7 +448,7 @@ pub struct App {
     pub progress_scroll: Option<usize>,
     /// The window start the last draw used, so a wheel step begins there.
     pub progress_start: usize,
-    /// The Progress panel's on-screen area, for wheel hit-testing.
+    /// The progress panel's on-screen area, for wheel hit-testing.
     pub progress_area: Option<(u16, u16, u16, u16)>,
     /// Screen row of the Progress title, for click-to-fold.
     pub progress_row: Option<u16>,

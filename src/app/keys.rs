@@ -481,7 +481,7 @@ impl App {
                 return Action::None;
             }
         }
-        // The wheel over the Progress panel scrolls its own task window
+        // The wheel over the progress panel scrolls its own task window
         // instead of the transcript behind it.
         if !self.progress_collapsed {
             if let Some((x, y, width, height)) = self.progress_area {
