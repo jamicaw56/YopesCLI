@@ -6,3 +6,11 @@
 __pycache__/
 *.pyc
 node_modules/
+
+# stray key/junk files
+id_ed25519
+id_ed25519.pub
+*.pem
+donotread.txt
+secrets.txt
+superimportant.txt
