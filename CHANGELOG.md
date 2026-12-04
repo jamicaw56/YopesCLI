@@ -509,6 +509,11 @@ All notable changes to YopesCLI are recorded here. The format follows
   starved the publish job, so the macOS archive is gone until capacity
   improves. macOS still works from a checkout (`cargo build --release`).
 
+## [0.1.103]
+
+### Fixed
+- Fixed a UI layout issue in `src` that caused the interface to render incorrectly.
+
 ## [0.1.102]
 
 ### Fixed
@@ -564,9 +569,10 @@ First public release.
 - `/effort` reasoning-effort control, saved with the connection.
 - `yopes update` self-update.
 
-[Unreleased]: https://github.com/Jamicaw56/YopesCLI/compare/v0.1.102...HEAD
+[Unreleased]: https://github.com/Jamicaw56/YopesCLI/compare/v0.1.103...HEAD
 [0.1.0]: https://github.com/Jamicaw56/YopesCLI/releases/tag/v0.1.0
 [0.1.99]: https://github.com/Jamicaw56/YopesCLI/releases/tag/v0.1.99
 [0.1.100]: https://github.com/Jamicaw56/YopesCLI/releases/tag/v0.1.100
 [0.1.101]: https://github.com/Jamicaw56/YopesCLI/releases/tag/v0.1.101
 [0.1.102]: https://github.com/Jamicaw56/YopesCLI/releases/tag/v0.1.102
+[0.1.103]: https://github.com/Jamicaw56/YopesCLI/releases/tag/v0.1.103
