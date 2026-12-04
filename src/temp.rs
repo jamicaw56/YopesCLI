@@ -1,8 +1,7 @@
 //! Where yopes keeps the files it makes while it works.
 //!
-//! On Windows the scratch files live in `%USERPROFILE%\Temp`, which is where
-//! the user expects to find them. Everywhere else the platform's temporary
-//! directory is used, honouring `TMPDIR` when it is set.
+//! The platform's temporary directory is used, honouring `TMPDIR` when it is
+//! set. On Windows that is `%TEMP%`: `%LOCALAPPDATA%\Temp`.
 
 use std::{env, fs, path::PathBuf};
 
@@ -20,11 +19,6 @@ pub fn temp_root() -> PathBuf {
 
 /// The directory yopes writes its temporary files to, without creating it.
 pub fn platform_temp_root() -> PathBuf {
-    if cfg!(windows) {
-        if let Some(profile) = env::var_os("USERPROFILE").filter(|value| !value.is_empty()) {
-            return PathBuf::from(profile).join("Temp");
-        }
-    }
     env::temp_dir()
 }
 
@@ -59,16 +53,11 @@ mod tests {
     use super::{platform_temp_root, unique_dir, unique_path};
 
     #[test]
-    fn the_temp_root_is_the_user_profile_temp_on_windows() {
+    fn the_temp_root_is_the_platform_temp_dir() {
         let root = platform_temp_root();
         assert!(!root.as_os_str().is_empty());
-        if cfg!(windows) {
-            assert!(
-                root.ends_with("Temp"),
-                "expected a Temp folder, got {}",
-                root.display()
-            );
-        }
+        assert_eq!(root, std::env::temp_dir());
+        assert!(root.ends_with("Temp"), "got {}", root.display());
     }
 
     #[test]
