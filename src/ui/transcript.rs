@@ -772,11 +772,27 @@ pub(super) fn draw_transcript(frame: &mut Frame, app: &mut App, area: Rect) {
             Slot::Block { lines, .. } => visible.extend(lines.iter().cloned()),
         }
     }
+    // A conversation grows up from the prompt: a short one sits on the bottom
+    // of the canvas instead of hanging off its top edge, which left a page of
+    // empty sky between the last reply and the input. Only while the tail is
+    // followed; a scrolled-up view keeps its rows where the reader left them.
+    // The window is published at the content, so a click or a drag maps to the
+    // row it lands on rather than to the blank rows above it.
+    let fill = if app.follow_tail {
+        usize::from(inner.height).saturating_sub(total_lines)
+    } else {
+        0
+    };
+    let canvas = Rect {
+        y: inner.y.saturating_add(fill as u16),
+        height: inner.height.saturating_sub(fill as u16),
+        ..inner
+    };
     frame.render_widget(
         Paragraph::new(Text::from(visible))
             .wrap(Wrap { trim: false })
             .scroll((hidden.min(u16::MAX as usize) as u16, 0)),
-        inner,
+        canvas,
     );
 
     // Text selection: the terminal cannot select inside an app that captures
@@ -784,9 +800,9 @@ pub(super) fn draw_transcript(frame: &mut Frame, app: &mut App, area: Rect) {
     // it highlights. The area is published for the mouse handler, and the
     // text is read back out of the frame buffer — the wrapped cells exactly as
     // drawn — so a selection can never copy something that is not on screen.
-    app.transcript_area = Some(inner);
+    app.transcript_area = Some(canvas);
     if let Some(selection) = app.text_selection.filter(|s| s.anchor != s.head) {
-        app.selection_text = paint_selection(frame, inner, app.scroll, selection);
+        app.selection_text = paint_selection(frame, canvas, app.scroll, selection);
     } else {
         app.selection_text = None;
     }
@@ -802,11 +818,11 @@ pub(super) fn draw_transcript(frame: &mut Frame, app: &mut App, area: Rect) {
             continue;
         }
         let offset = (screen_row - scroll) as u16;
-        if offset >= inner.height {
+        if offset >= canvas.height {
             continue;
         }
         app.output_rows
-            .push((inner.y.saturating_add(offset), call_id));
+            .push((canvas.y.saturating_add(offset), call_id));
     }
 }
 
@@ -1141,6 +1157,37 @@ mod tests {
             crate::app::Action::None
         ));
         assert!(app.text_selection.is_none());
+    }
+
+    /// A short conversation sits on the bottom of the transcript, one row
+    /// above the prompt, instead of hanging off the top edge of an empty
+    /// canvas: the page above it is the sky, not a gap under the tab bar.
+    #[test]
+    fn a_short_transcript_sits_on_the_bottom_of_the_canvas() {
+        use crate::session::{Message, Role};
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut app = crate::app::test_app();
+        app.session.messages.push(Message::new(Role::User, "hello"));
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        let area = app
+            .transcript_area
+            .expect("the transcript publishes its area");
+        let row = (area.y..area.y + area.height)
+            .find(|row| {
+                (area.x..area.x + area.width).any(|column| {
+                    terminal.backend().buffer()[(column, *row)]
+                        .symbol()
+                        .starts_with('h')
+                })
+            })
+            .expect("the message is on screen");
+        assert_eq!(row + 1, area.y + area.height, "the tail ends on the bottom");
+        assert!(row > 10, "the canvas above the message stays empty: {row}");
     }
 
     /// A long edit diff folds inside its frame, and a click on any of its rows

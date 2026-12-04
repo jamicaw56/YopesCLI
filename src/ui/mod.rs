@@ -740,12 +740,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
     // The ambient sky stays in the conversation canvas: the chrome is solid,
     // and a row that carries text is never decorated.
-    draw_backdrop_glyphs(
-        frame,
-        area,
-        app.transcript_area.unwrap_or_default(),
-        app.spinner,
-    );
+    draw_backdrop_glyphs(frame, area, transcript_area, app.spinner);
 }
 
 fn truncate(text: &str, width: usize) -> String {
