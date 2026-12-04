@@ -324,8 +324,17 @@ fn build_hunks(raw: &[RawEntry<'_>]) -> Vec<Hunk> {
                 .iter()
                 .filter(|line| line.new_line.is_some())
                 .count();
-            let old_start = slice[0].old_line.unwrap_or(old_before);
-            let new_start = slice[0].new_line.unwrap_or(new_before);
+            // The first line the hunk touches, not the first row: a hunk that
+            // opens on an insertion has no old line of its own until further
+            // down. Only a side with no lines at all counts from the gap.
+            let old_start = slice
+                .iter()
+                .find_map(|line| line.old_line)
+                .unwrap_or(old_before);
+            let new_start = slice
+                .iter()
+                .find_map(|line| line.new_line)
+                .unwrap_or(new_before);
             let old_len = slice.iter().filter(|line| line.old_line.is_some()).count();
             let new_len = slice.iter().filter(|line| line.new_line.is_some()).count();
             Hunk {

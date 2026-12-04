@@ -34,6 +34,18 @@ mod tests {
     }
 
     #[test]
+    fn an_insertion_at_the_start_keeps_the_old_start_at_line_one() {
+        let diff = FileDiff::new("test.txt", "x\n", "a\nx\n", false);
+        assert_eq!(diff.header(&diff.hunks[0]), "@@ -1,1 +1,2 @@");
+    }
+
+    #[test]
+    fn a_deletion_at_the_start_keeps_the_new_start_at_line_one() {
+        let diff = FileDiff::new("test.txt", "a\nx\n", "x\n", false);
+        assert_eq!(diff.header(&diff.hunks[0]), "@@ -1,2 +1,1 @@");
+    }
+
+    #[test]
     fn separate_changes_become_separate_hunks() {
         let before = (1..=40)
             .map(|number| number.to_string())
