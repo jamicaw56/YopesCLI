@@ -7,6 +7,7 @@ mod credentials;
 mod delegation;
 mod diff;
 mod discord;
+mod headless;
 mod hooks;
 mod image_api;
 mod mcp;
@@ -81,10 +82,12 @@ async fn run() -> Result<()> {
     }
     // `yopes run "task"`: one task, no interface, exit when the agent is idle.
     let headless_task = match &cli.command {
-        Some(Command::Run { task }) => Some(task.clone()),
+        Some(Command::Run { task, .. }) => Some(task.clone()),
         _ => None,
     };
     let headless = headless_task.is_some();
+    // `--json` swaps the reply text for one machine-readable object.
+    let headless_json = matches!(cli.command, Some(Command::Run { json: true, .. }));
     // Read before `from_cli` consumes the flags: a resume that finds an
     // interrupted session continues it without a typed prompt.
     let resume = cli.resume_requested();
@@ -107,6 +110,9 @@ async fn run() -> Result<()> {
     let saved_permission = config.permission.clone();
     let saved_diff_sides = config.diff_sides;
     let saved_music = config.music;
+    // The run report names the session file it wrote, so a script can hand it
+    // back with `--session`.
+    let report_session = session_path.clone();
     let mut app = App::new(
         session,
         backend,
@@ -220,6 +226,8 @@ async fn run() -> Result<()> {
     if let Some(task) = headless_task {
         // Nothing can answer an approval prompt, so tools run unattended.
         app.tools_mode = ToolsMode::Auto;
+        // No bell, no toast: the only output a script reads is the reply.
+        notify::set_enabled(false);
         headless_start = app.session.messages.len();
         app.input.set(task);
         let action = app.submit();
@@ -522,13 +530,28 @@ async fn run() -> Result<()> {
     app.persist_all()?;
     // One-shot mode exits non-zero when the provider failed: the failure is
     // recorded as an error message in this run's reply block.
+    // A headless run's only visible surface is its output: the reply (or one
+    // JSON object), and the exit code for whatever failed.
     let failure = if headless_started {
-        app.session
+        let run_messages = app
+            .session
             .messages
             .get(headless_start..)
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let error = run_messages
             .iter()
-            .find_map(|message| message.error.as_deref())
+            .find_map(|message| message.error.as_deref());
+        headless::emit(
+            &headless::Report {
+                messages: run_messages,
+                model: app.backend.model(),
+                provider: app.backend.provider_label(),
+                session: report_session.as_deref().and_then(|path| path.to_str()),
+                error,
+            },
+            headless_json,
+        )?;
+        error
     } else {
         None
     };

@@ -54,10 +54,15 @@ pub enum Command {
     /// Check for updates, install the latest release, and restart.
     Update,
     /// Run one task without the interface, then exit when the agent is idle.
+    /// The reply goes to stdout, so `yopes run "..." | head` works.
     /// Exit code 0 on success, non-zero when the provider fails.
     Run {
         /// The task text, sent as one user message.
         task: String,
+
+        /// Print one JSON object on stdout instead of the reply text.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -109,10 +114,16 @@ mod tests {
     fn the_run_subcommand_takes_one_task() {
         let cli = Cli::try_parse_from(["yopes", "run", "fix the failing tests"]).unwrap();
         assert!(
-            matches!(cli.command, Some(Command::Run { ref task }) if task == "fix the failing tests")
+            matches!(cli.command, Some(Command::Run { ref task, json: false }) if task == "fix the failing tests")
         );
         // The task is required: `run` alone is a usage error.
         assert!(Cli::try_parse_from(["yopes", "run"]).is_err());
+    }
+
+    #[test]
+    fn the_run_subcommand_reports_json_when_asked() {
+        let cli = Cli::try_parse_from(["yopes", "run", "--json", "fix it"]).unwrap();
+        assert!(matches!(cli.command, Some(Command::Run { json: true, .. })));
     }
 
     #[test]

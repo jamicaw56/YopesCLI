@@ -70,12 +70,12 @@ The installers fetch the latest release, check its `SHA256SUMS` checksum, and pu
 | Command | What it does |
 | --- | --- |
 | `yopes` | Start the interactive agent in the current folder |
-| `yopes run "<task>"` | Headless run: one task, exit when the agent is idle (good for scripts and CI) |
+| `yopes run "<task>"` | Headless run: one task, the reply on stdout, exit when the agent is idle (good for scripts and CI). `--json` prints one object instead |
 | `yopes --resume` | Continue the most recent session |
 | `yopes update` | Check for a new release, install it, restart |
 | `yopes --model <name> --base-url <url>` | Point one run at a specific model or endpoint |
 
-Useful flags: `--provider`, `--model`, `--base-url`, `--session <path>`, `--no-save`, `--system-prompt`. Every flag works after `yopes run` too.
+Useful flags: `--provider`, `--model`, `--base-url`, `--session <path>`, `--no-save`, `--system-prompt`. Every flag works after `yopes run` too. A headless run prints the reply as plain text (no color, no bell), or `{ok, reply, error, model, provider, session, usage}` with `--json`, and exits non-zero on a provider failure.
 
 Inside the TUI, `/provider`, `/models`, `/set`, `/session`, `/agents`, `/skills`, `/tools`, `/mcp`, `/stats`, `/generate`, `/run`, `/cd` and `/revert` cover most of the day. Prompt went sideways? `/revert` picks a previous prompt so you can edit and re-run it.
 

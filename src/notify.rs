@@ -12,6 +12,14 @@ use std::io::Write;
 
 use crate::app::App;
 
+/// A headless run has no window to ping, and the bell byte would land in the
+/// reply a script is reading: `yopes run` turns pings off.
+static ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_enabled(enabled: bool) {
+    ENABLED.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// A bell is one byte on stdout; a terminal that ignores it ignores it.
 #[cfg(not(test))]
 fn bell() {
@@ -72,6 +80,9 @@ fn xml_escape(text: &str) -> String {
 /// the wording is under test.
 #[cfg(not(test))]
 fn ping(title: &str, body: &str) {
+    if !ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     bell();
     toast(title, body);
 }
