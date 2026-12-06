@@ -59,10 +59,14 @@ pub(super) fn request_messages(
     // message first, and the image sits in the turn it was read in.
     let mut tool_images: Vec<&crate::session::ImageAttachment> = Vec::new();
     let system = system_prompt(prompt, custom_prompt, mode_note, workspace);
-    request.push(serde_json::json!({
-        "role": "system",
-        "content": system,
-    }));
+    // A chat turn with no custom prompt composes to nothing: no system entry
+    // is sent at all, rather than an empty one.
+    if !system.trim().is_empty() {
+        request.push(serde_json::json!({
+            "role": "system",
+            "content": system,
+        }));
+    }
     for (index, message) in messages.iter().enumerate() {
         // Parts and Ollama branches below carry the images themselves.
         let openai_parts = image_style == ImageStyle::Parts;
@@ -937,10 +941,14 @@ mod tests {
             Path::new("."),
         )
         .unwrap();
-        let system = chat[0]["content"].as_str().unwrap();
-        assert!(system.contains("chat companion"), "{system}");
-        assert!(!system.contains("run_command"), "{system}");
-        assert!(!system.contains("The user installed skills"), "{system}");
+        // Nothing is injected at all: no system entry, so nothing to strip.
+        assert!(
+            !chat.iter().any(|entry| entry["role"] == "system"),
+            "{chat:?}"
+        );
+        let body = format!("{chat:?}");
+        assert!(!body.contains("run_command"), "{body}");
+        assert!(!body.contains("The user installed skills"), "{body}");
         // Neither the call nor its result reaches a chat turn.
         assert!(chat.iter().all(|entry| entry.get("tool_calls").is_none()));
         assert!(

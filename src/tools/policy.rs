@@ -138,11 +138,11 @@ pub fn command_risk(arguments: &str) -> bool {
 
 /// Which system prompt a request gets.
 ///
-/// `Chat` is plain conversation: no tool text and no project files, so the
-/// model answers like a chat partner instead of an agent whose tools went
-/// missing. `NoTools` is an agent turn with the tools withheld (tools mode
-/// off, or a provider that refused them): the project instructions still ride
-/// along, because that session keeps its files and its tool history.
+/// `Chat` is plain conversation injected with nothing: no persona, no tool
+/// text, no project files, so the model answers as itself. `NoTools` is an
+/// agent turn with the tools withheld (tools mode off, or a provider that
+/// refused them): the project instructions still ride along, because that
+/// session keeps its files and its tool history.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Prompt {
     Chat,
@@ -167,11 +167,9 @@ pub fn system_prompt(prompt: Prompt, workspace: &Path) -> String {
     let os = std::env::consts::OS;
     let temp = temp::platform_temp_root().display().to_string();
     let base = if prompt.chat() {
-        "You are yopes, a chat companion in the user's terminal. This is plain \
-         conversation: no tools are wired up for this session, so nothing can be read, \
-         written, or run — answer from what you know and from the conversation, in prose. \
-         Be concise."
-            .to_owned()
+        // A chat turn is injected with nothing: no persona, no CLI session,
+        // no tool notice. The model answers as itself, from the conversation.
+        String::new()
     } else if prompt.tools() {
         format!(
             "You are yopes, a coding assistant running in the user's terminal.\n\

@@ -1214,7 +1214,8 @@ mod tests {
             workspace.clone(),
         )
         .await;
-        assert!(chat.contains("chat companion"), "{chat}");
+        // Nothing is injected: no system entry reaches the wire.
+        assert!(!chat.contains("system"), "{chat}");
         assert!(!chat.contains("\"tools\":"), "{chat}");
         assert!(!chat.contains("Project Markdown context"), "{chat}");
         assert!(!chat.contains("cargo build is allowed"), "{chat}");

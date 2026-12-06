@@ -2765,9 +2765,8 @@ pub(crate) mod tests {
             panic!("the chat turn starts");
         };
         assert_eq!(prompt, tools::Prompt::Chat);
-        let note = mode_note.expect("the chat note rides the request");
-        assert!(note.contains("CHAT MODE"), "{note}");
-        assert!(!note.contains("DELEGAT"), "{note}");
+        // A chat turn carries no system note: not the mode's, not the ledger's.
+        assert_eq!(mode_note, None);
 
         // Build mode asks for the tool prompt again.
         app.mode = Mode::Build;

@@ -22,26 +22,22 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    /// A chat turn is plain conversation: no tool text, and not even the
-    /// project's AGENTS.md, which only means something to a tool-using agent.
+    /// A chat turn is injected with nothing: no persona, no tool text, and not
+    /// even the project's AGENTS.md, which only means something to a
+    /// tool-using agent.
     #[test]
-    fn a_chat_prompt_carries_no_tools_and_no_project_files() {
+    fn a_chat_prompt_is_empty() {
         let root = std::env::temp_dir().join(format!("yopes-chat-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         fs::write(root.join("AGENTS.md"), "cargo build is allowed").unwrap();
         let chat = system_prompt(Prompt::Chat, &root);
         let agent = system_prompt(Prompt::Tools, &root);
-        assert!(chat.contains("chat companion"), "{chat}");
-        assert!(!chat.contains("Project Markdown context"), "{chat}");
-        assert!(!chat.contains("cargo build is allowed"), "{chat}");
-        assert!(!chat.contains("run_command"), "{chat}");
-        assert!(!chat.contains("Working directory"), "{chat}");
+        // Not one character: a chat turn is injected with nothing, so an
+        // AGENTS.md, a working directory or a writing style cannot ride along.
+        assert!(chat.is_empty(), "{chat:}");
         assert!(agent.contains("Project Markdown context"), "{agent}");
         assert!(agent.contains("cargo build is allowed"), "{agent}");
-        // The agent writing style stays out of chat: it asks for bullets and
-        // paths, and a chat turn answers in prose.
-        assert!(!chat.contains("Writing style"), "{chat}");
         assert!(agent.contains("Writing style"), "{agent}");
         let _ = fs::remove_dir_all(&root);
     }

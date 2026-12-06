@@ -188,10 +188,10 @@ impl Mode {
                  or run commands; the user will switch to build mode to apply changes. Reading \
                  files, listing directories, and web search stay allowed.",
             ),
-            Self::Chat => Some(
-                "CHAT MODE: plain conversation only. No tools, no files, no commands — \
-                 answer in prose from the conversation itself.",
-            ),
+            // Chat adds no note: its own prompt already asks for a plain
+            // answer, and a "no tools, no files, no commands" line only tells
+            // the model about the CLI session a chat turn never touches.
+            Self::Chat => None,
         }
     }
 }
@@ -229,11 +229,9 @@ mod tests {
         assert_eq!(Mode::Build.prompt(ToolsMode::On), Prompt::Tools);
         assert_eq!(Mode::Plan.prompt(ToolsMode::Auto), Prompt::Tools);
         assert_eq!(Mode::Build.prompt(ToolsMode::Off), Prompt::NoTools);
-        assert!(
-            Mode::Chat
-                .instruction(ToolsMode::On)
-                .is_some_and(|note| note.contains("no tools") || note.contains("No tools"))
-        );
+        // Chat adds no note at all: no CLI wording reaches a chat turn.
+        assert_eq!(Mode::Chat.instruction(ToolsMode::On), None);
+        assert_eq!(Mode::Chat.instruction(ToolsMode::Dangerous), None);
         assert!(
             Mode::Plan
                 .instruction(ToolsMode::On)

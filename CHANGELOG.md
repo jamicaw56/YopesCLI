@@ -8,6 +8,7 @@ All notable changes to YopesCLI are recorded here. The format follows
 
 ### Fixed
 
+- Chat mode injects no system prompt at all: the chat persona, the working directory, the "no tools wired up" notice and the `CHAT MODE` note are all gone, and no `system` entry is sent unless you set one yourself with `/set prompt`, so a chat turn is just your conversation on the wire.
 - A provider stream that stops sending bytes is abandoned after 60 seconds instead of 180 and resumed, so a hung connection becomes a retry instead of a spinner that never ends.
 - Chat mode is plain conversation again: the request carries no tool schema, no tool section in the system prompt, no AGENTS.md, no skills listing, and no tool round from earlier agent turns — neither the call nor its result — so the model answers like a chat partner instead of an agent whose tools went missing. The agent writing style no longer tags along either: a chat turn answers in prose, not in bullets and file paths.
 
