@@ -861,6 +861,11 @@ mod tests {
             diff_sides: None,
             music: false,
             image_url: None,
+            http2: true,
+            proxy: None,
+            ca_bundle: None,
+            headers: Default::default(),
+            chat_url: None,
         };
         let backend = Backend::new(&app_config).expect("backend");
         let mut app = App::new(

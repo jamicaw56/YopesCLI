@@ -16,6 +16,25 @@ pub(super) fn lit(color: Color, amount: usize) -> Color {
     blend(color, Color::Rgb(255, 255, 255), amount.min(100))
 }
 
+/// A wordmark painted one color per glyph: the palette walks `from`..`to`
+/// across the letters, so the brand reads as light on a surface instead of a
+/// flat label. One span per character keeps the gradient exact.
+pub(super) fn gradient(text: &str, from: Color, to: Color, bold: bool) -> Vec<Span<'static>> {
+    let chars: Vec<char> = text.chars().collect();
+    let last = chars.len().saturating_sub(1).max(1);
+    chars
+        .into_iter()
+        .enumerate()
+        .map(|(index, glyph)| {
+            let mut style = Style::default().fg(blend(from, to, index * 100 / last));
+            if bold {
+                style = style.add_modifier(Modifier::BOLD);
+            }
+            Span::styled(glyph.to_string(), style)
+        })
+        .collect()
+}
+
 /// Style of a chosen row's text: the accent, pulsing brighter.
 pub(super) fn selection(base: Color, phase: usize) -> Style {
     if perf::motion() >= perf::Motion::Calm {
@@ -93,6 +112,25 @@ mod tests {
             assert!(pulse(phase, 30) <= 100);
         }
         assert_ne!(pulse(0, 30), pulse(7, 30));
+    }
+
+    #[test]
+    fn the_gradient_covers_every_glyph_and_ends_on_both_colors() {
+        let from = Color::Rgb(10, 20, 30);
+        let to = Color::Rgb(200, 210, 220);
+        let spans = gradient("yopes", from, to, true);
+        assert_eq!(
+            spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>(),
+            "yopes"
+        );
+        assert_eq!(spans[0].style.fg, Some(from));
+        assert_eq!(spans[4].style.fg, Some(to));
+        assert!(spans[0].style.add_modifier.contains(Modifier::BOLD));
+        // One glyph needs no gradient, and must not go flat white.
+        assert_eq!(gradient("y", from, to, false)[0].style.fg, Some(from));
     }
 
     #[test]

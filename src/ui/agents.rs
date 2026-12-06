@@ -138,6 +138,7 @@ pub(super) fn draw_agents_viewer(frame: &mut Frame, app: &mut App, area: Rect) {
         width,
         height,
     );
+    scrim(frame, popup);
     let inner_width = width.saturating_sub(4).max(8);
 
     let status = agent.status_label();
@@ -251,6 +252,7 @@ pub(super) fn draw_agents_viewer(frame: &mut Frame, app: &mut App, area: Rect) {
     }
 
     let inner = block.inner(popup);
+    shadow(frame, popup);
     frame.render_widget(Clear, popup);
     frame.render_widget(block, popup);
     let viewport = usize::from(inner.height);
@@ -293,6 +295,7 @@ pub(super) fn draw_agents_picker(frame: &mut Frame, app: &App, picker: &ListPick
             Style::default().fg(dim()),
         ));
     let inner = block.inner(popup);
+    shadow(frame, popup);
     frame.render_widget(Clear, popup);
     frame.render_widget(block, popup);
 

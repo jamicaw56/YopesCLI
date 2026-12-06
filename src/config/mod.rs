@@ -22,16 +22,17 @@ use serde::{Deserialize, Serialize};
 use crate::credentials;
 
 pub use cli::{Cli, Command};
-use saved::{custom_providers, load_saved, resolve_api_key};
 pub(crate) use saved::{
-    delete_custom_provider, delete_saved_model, disconnect_provider, enable_discord,
-    last_seen_version, load_connected_providers, load_custom_providers, load_discord_client_id,
-    load_endpoint_models, load_endpoint_secret, load_weather, rename_custom_provider,
-    save_auto_compact, save_connection, save_diff_sides, save_discord_client_id,
-    save_endpoint_secret, save_image_url, save_last_seen_version, save_model, save_music,
-    save_permission, save_reasoning_effort, save_system_prompt, save_theme, save_weather,
+    clear_headers, delete_custom_provider, delete_saved_model, disconnect_provider, enable_discord,
+    last_seen_version, load_connected_providers, load_custom_providers, load_custom_theme,
+    load_discord_client_id, load_endpoint_models, load_endpoint_secret, load_network, load_weather,
+    rename_custom_provider, save_auto_compact, save_ca_bundle, save_chat_url, save_connection,
+    save_custom_theme, save_diff_sides, save_discord_client_id, save_endpoint_secret, save_headers,
+    save_http2, save_image_url, save_last_seen_version, save_model, save_music, save_permission,
+    save_proxy, save_reasoning_effort, save_system_prompt, save_theme, save_weather,
     update_endpoint_models, update_model_context_window,
 };
+use saved::{custom_providers, load_saved, resolve_api_key};
 
 const CONFIG_VERSION: u32 = 1;
 
@@ -322,6 +323,18 @@ pub struct Config {
     /// Endpoint `/generate` calls, when it is not the default
     /// `<base>/images/generations` of the connected provider.
     pub image_url: Option<String>,
+    /// Endpoint chat-mode requests go to, when it is not the provider's own.
+    /// The model, protocol and key stay the provider's.
+    pub chat_url: Option<String>,
+    /// Ask providers for HTTP/2 over ALPN; on unless saved off.
+    pub http2: bool,
+    /// Proxy URL for every outbound client; `None` keeps reqwest's own
+    /// `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY` lookup.
+    pub proxy: Option<String>,
+    /// Extra root certificate bundle (PEM) for a corporate gateway.
+    pub ca_bundle: Option<String>,
+    /// Extra headers sent on every provider request.
+    pub headers: std::collections::BTreeMap<String, String>,
 }
 
 pub struct Connection {
@@ -414,6 +427,7 @@ impl Config {
         let config_path = default_config_path();
         migrate_legacy_config(&config_path);
         let saved = load_saved(&config_path)?;
+        let network = load_network(&config_path);
 
         let env_provider = env::var("YOPES_PROVIDER")
             .ok()
@@ -589,6 +603,11 @@ impl Config {
             diff_sides: saved.as_ref().and_then(|saved| saved.diff_sides),
             music: saved.as_ref().is_some_and(|saved| saved.music),
             image_url: saved.as_ref().and_then(|saved| saved.image_url.clone()),
+            chat_url: saved.as_ref().and_then(|saved| saved.chat_url.clone()),
+            http2: network.http2,
+            proxy: network.proxy,
+            ca_bundle: network.ca_bundle,
+            headers: network.headers,
         })
     }
 }

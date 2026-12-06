@@ -7,8 +7,8 @@
 //! steps down as the average rises:
 //!
 //! - `Full`: everything animates.
-//! - `Calm`: the wash and the dot grid stay, the moving parts hold still, and
-//!   no list asks the ticker for frames of its own.
+//! - `Calm`: the wash stays, the moving parts hold still, and no list asks
+//!   the ticker for frames of its own.
 //! - `Still`: a flat backdrop, no glyphs, and no per-frame color work at all.
 //!
 //! Stepping down is quick and stepping back up is slow, so one expensive frame

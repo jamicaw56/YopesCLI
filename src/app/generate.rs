@@ -118,6 +118,52 @@ impl App {
         self.info(format!("Image endpoint: {value}"));
     }
 
+    /// `/set chat-endpoint [url]`: where chat-mode requests go. The model,
+    /// protocol and key stay the connected provider's; only the base URL
+    /// changes, so chat can be served by a mirror or a local box.
+    pub(crate) fn set_chat_endpoint(&mut self, value: &str) {
+        let value = value.trim();
+        if value.is_empty() {
+            match self.backend.chat_url() {
+                Some(url) => self.info(format!(
+                    "Chat endpoint: {url} · /set chat-endpoint default uses the provider's own"
+                )),
+                None => self.info(
+                    "Chat endpoint: the provider's own · /set chat-endpoint <url> to route chat mode elsewhere",
+                ),
+            }
+            return;
+        }
+        if matches!(
+            value.to_ascii_lowercase().as_str(),
+            "off" | "default" | "none"
+        ) {
+            if let Err(error) = crate::config::save_chat_url(&self.config_path, None) {
+                self.error(format!("Could not save the chat endpoint: {error:#}"));
+                return;
+            }
+            self.backend.set_chat_url(None);
+            self.info("Chat endpoint: the provider's own");
+            return;
+        }
+        if !value.starts_with("http://") && !value.starts_with("https://") {
+            self.error(
+                "Chat endpoint: give a full URL, http:// or https:// · \
+                 /set chat-endpoint default uses the provider's own",
+            );
+            return;
+        }
+        if let Err(error) = crate::config::save_chat_url(&self.config_path, Some(value.to_owned()))
+        {
+            self.error(format!("Could not save the chat endpoint: {error:#}"));
+            return;
+        }
+        self.backend.set_chat_url(Some(value.to_owned()));
+        self.info(format!(
+            "Chat endpoint: {value} — chat mode calls it with the same model and key"
+        ));
+    }
+
     /// The image came back: write it beside the code and say where.
     pub(crate) fn on_generated_image(&mut self, result: Result<Vec<u8>, String>) {
         self.generating_image = false;

@@ -12,7 +12,6 @@ mod retry;
 mod sse;
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use reqwest::Client;
@@ -135,6 +134,9 @@ pub struct Backend {
     /// Endpoint `/generate` calls, when the user set one that is not
     /// `<base_url>/images/generations`.
     image_url: Option<String>,
+    /// Endpoint chat-mode requests go to, when the user set one: the same
+    /// model, protocol and key, routed somewhere other than the provider.
+    chat_url: Option<String>,
     api_key: Option<String>,
     auth: AuthKind,
     models: Vec<SavedModel>,
@@ -160,6 +162,7 @@ impl Default for Backend {
             model: String::new(),
             base_url: String::new(),
             image_url: None,
+            chat_url: None,
             api_key: None,
             auth: AuthKind::None,
             models: Vec::new(),
@@ -173,11 +176,9 @@ impl Default for Backend {
 
 impl Backend {
     pub fn new(config: &Config) -> Result<Self> {
-        let client = Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            .user_agent(concat!("yopes/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .context("creating HTTP client")?;
+        // The client keeps the shared keepalive, pool and proxy tuning, plus
+        // the saved extra headers a gateway insists on.
+        let client = crate::net::provider_client()?;
         Ok(Self {
             provider: config.provider,
             protocol: config.protocol,
@@ -185,6 +186,7 @@ impl Backend {
             model: config.model.clone(),
             base_url: config.base_url.trim_end_matches('/').to_owned(),
             image_url: config.image_url.clone(),
+            chat_url: config.chat_url.clone(),
             api_key: config.api_key.clone(),
             auth: config.auth,
             models: config.models.clone(),
@@ -193,6 +195,13 @@ impl Backend {
             rejected_effort: Default::default(),
             client,
         })
+    }
+
+    /// Rebuild the HTTP client after a `/set proxy`, `/set ca`, `/set http2`
+    /// or `/set header`: the next request uses the new settings.
+    pub fn reload_client(&mut self) -> Result<()> {
+        self.client = crate::net::provider_client()?;
+        Ok(())
     }
 
     pub const fn is_configured(&self) -> bool {
@@ -237,6 +246,26 @@ impl Backend {
 
     pub fn set_image_url(&mut self, url: Option<String>) {
         self.image_url = url;
+    }
+
+    /// The endpoint chat mode calls: the user's own URL when they set one,
+    /// the provider's base URL otherwise.
+    pub fn chat_url(&self) -> Option<&str> {
+        self.chat_url.as_deref()
+    }
+
+    pub fn set_chat_url(&mut self, url: Option<String>) {
+        self.chat_url = url;
+    }
+
+    /// The base URL one request goes to: chat mode may be pointed at its own
+    /// endpoint, and only the base changes — model, protocol and key stay the
+    /// provider's.
+    fn request_base(&self, prompt: Prompt) -> &str {
+        match (prompt.chat(), self.chat_url.as_deref()) {
+            (true, Some(url)) if !url.trim().is_empty() => url,
+            _ => self.base_url.as_str(),
+        }
     }
 
     pub fn api_key(&self) -> Option<&str> {
@@ -708,7 +737,7 @@ impl Backend {
         let response = send_with_retry("provider API", request_id, events, || {
             let mut builder = self
                 .client
-                .post(completion_url(&self.base_url))
+                .post(completion_url(self.request_base(prompt)))
                 .json(&request);
             if let Some(api_key) = &self.api_key {
                 builder = match self.auth {
@@ -772,7 +801,7 @@ impl Backend {
         }
         let response = send_with_retry("Ollama", request_id, events, || {
             self.client
-                .post(format!("{}/api/chat", self.base_url))
+                .post(format!("{}/api/chat", self.request_base(prompt)))
                 .json(&request)
         })
         .await?;
@@ -850,7 +879,7 @@ impl Backend {
             });
             request["max_tokens"] = serde_json::json!(budget + 4096);
         }
-        let url = anthropic_url(&self.base_url);
+        let url = anthropic_url(self.request_base(prompt));
         let response = send_with_retry("Anthropic", request_id, events, || {
             let mut builder = self
                 .client
@@ -918,7 +947,7 @@ impl Backend {
             mode_note,
             workspace,
         )?;
-        let url = interactions_url(&self.base_url);
+        let url = interactions_url(self.request_base(prompt));
         let response = send_with_retry("Interactions", request_id, events, || {
             let mut builder = self
                 .client
@@ -971,7 +1000,7 @@ impl Backend {
         if tooling {
             request["tools"] = gemini_tools();
         }
-        let url = gemini_url(&self.base_url, &self.model);
+        let url = gemini_url(self.request_base(prompt), &self.model);
         let response = send_with_retry("Gemini", request_id, events, || {
             let mut builder = self
                 .client
@@ -1220,6 +1249,32 @@ mod tests {
         backend.reasoning_effort = Some("max".to_owned());
         backend.model = "gpt-4o".to_owned();
         assert_eq!(backend.effort_to_send().as_deref(), Some("max"));
+    }
+
+    #[test]
+    fn chat_mode_routes_through_its_own_endpoint_and_nothing_else_does() {
+        let mut backend = super::Backend::default();
+        backend.base_url = "https://provider.test/v1".to_owned();
+        backend.chat_url = Some("https://mirror.test/v1".to_owned());
+        assert_eq!(
+            backend.request_base(super::Prompt::Chat),
+            "https://mirror.test/v1"
+        );
+        // Build, plan and tools-off turns stay on the provider.
+        assert_eq!(
+            backend.request_base(super::Prompt::Tools),
+            "https://provider.test/v1"
+        );
+        assert_eq!(
+            backend.request_base(super::Prompt::NoTools),
+            "https://provider.test/v1"
+        );
+        // A blank route is no route.
+        backend.chat_url = Some("   ".to_owned());
+        assert_eq!(
+            backend.request_base(super::Prompt::Chat),
+            "https://provider.test/v1"
+        );
     }
 
     #[test]

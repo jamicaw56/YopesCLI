@@ -44,6 +44,7 @@ impl App {
             && self.music.focused
             && self.music.area.is_some()
             && !self.settings_open
+            && !self.customize_open
             && !self.show_help
         {
             self.music
@@ -51,7 +52,7 @@ impl App {
                 .extend(value.chars().filter(|c| !c.is_control()));
             return;
         }
-        if !self.show_help && !self.settings_open {
+        if !self.show_help && !self.settings_open && !self.customize_open {
             if let Some(path) = pasted_image_path(value) {
                 if let Ok(bytes) = std::fs::read(&path) {
                     if let Ok(img) = image::load_from_memory(&bytes) {
@@ -686,6 +687,7 @@ impl App {
             && self.connect.is_none()
             && self.approval.is_none()
             && !self.settings_open
+            && !self.customize_open
         {
             match key.code {
                 KeyCode::Esc => {
@@ -755,6 +757,9 @@ impl App {
         }
         if self.approval.is_some() {
             return self.handle_approval_key(key);
+        }
+        if self.customize_open {
+            return self.handle_customize_key(key);
         }
         if self.settings_open {
             return self.handle_settings_key(key);

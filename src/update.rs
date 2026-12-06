@@ -84,7 +84,7 @@ pub async fn run() -> Result<()> {
 }
 
 async fn fetch_release() -> Result<Release> {
-    let client = reqwest::Client::builder()
+    let client = crate::net::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(120))
         .user_agent(format!("yopes/{}", current_version()))
@@ -115,7 +115,7 @@ async fn install_release(release: &Release) -> Result<()> {
     let asset_name = platform_asset_name()?;
     let asset = find_asset(release, &asset_name)?;
     let checksums = find_asset(release, CHECKSUM_ASSET)?;
-    let client = reqwest::Client::builder()
+    let client = crate::net::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(300))
         .user_agent(format!("yopes/{}", current_version()))

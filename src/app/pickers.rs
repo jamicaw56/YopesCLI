@@ -279,6 +279,26 @@ impl App {
             self.model_picker = None;
             return Action::None;
         }
+        let Some(picker) = self.model_picker.as_ref() else {
+            return Action::None;
+        };
+        // Refreshing acts on the row under the cursor: a list that spans
+        // providers must fetch the one the reader is looking at, not whichever
+        // endpoint happens to be connected at the top.
+        let refresh = key.code == KeyCode::F(5)
+            || (key.code == KeyCode::Char('r') && key.modifiers.contains(KeyModifiers::CONTROL));
+        if refresh {
+            let matches = model_matching_with_provider(
+                &self.model_choices,
+                &picker.filter,
+                picker.provider_filter.as_deref(),
+            );
+            let provider = matches
+                .get(picker.selected.min(matches.len().saturating_sub(1)))
+                .map(|choice| choice.provider.clone())
+                .or_else(|| picker.provider_filter.clone());
+            return self.trigger_fetch_models_for_filter(provider.as_deref());
+        }
         let Some(picker) = self.model_picker.as_mut() else {
             return Action::None;
         };
@@ -329,14 +349,6 @@ impl App {
                     picker.provider_filter = prev;
                     picker.selected = 0;
                 }
-            }
-            KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                let pf = picker.provider_filter.clone();
-                return self.trigger_fetch_models_for_filter(pf.as_deref());
-            }
-            KeyCode::F(5) => {
-                let pf = picker.provider_filter.clone();
-                return self.trigger_fetch_models_for_filter(pf.as_deref());
             }
             KeyCode::Backspace => {
                 picker.filter.pop();
@@ -1164,6 +1176,11 @@ mod tests {
             diff_sides: None,
             music: false,
             image_url: None,
+            http2: true,
+            proxy: None,
+            ca_bundle: None,
+            headers: Default::default(),
+            chat_url: None,
         };
         let backend = Backend::new(&config).expect("backend");
         let mut app = App::new(
@@ -1311,5 +1328,53 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Ctrl+R in `/models` refreshes the provider the row under the cursor
+    /// belongs to, not the endpoint connected at the top of the list.
+    #[test]
+    fn refreshing_models_fetches_the_provider_under_the_cursor() {
+        use crate::app::{Action, test_app};
+        use crate::config::{AuthKind, CustomProvider, Protocol};
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut app = test_app();
+        app.custom_providers = vec![CustomProvider {
+            id: "alpha".to_owned(),
+            name: "Alpha".to_owned(),
+            base_url: "https://alpha.test/v1".to_owned(),
+            auth: AuthKind::Bearer,
+            protocol: Protocol::ChatCompletions,
+            models: Vec::new(),
+            models_url: None,
+            token: Some("alpha-key".to_owned()),
+            encrypted: false,
+            secret: Default::default(),
+        }];
+        let choice = |provider: &str, base_url: &str, id: &str, active| ModelChoice {
+            provider: provider.to_owned(),
+            base_url: base_url.to_owned(),
+            id: id.to_owned(),
+            name: id.to_owned(),
+            active_provider: active,
+        };
+        app.model_choices = vec![
+            choice("OpenAI", app.backend.base_url(), "gpt-4o", true),
+            choice("Alpha", "https://alpha.test/v1", "alpha-1", false),
+        ];
+        // The cursor sits on Alpha's row, under the connected provider on top.
+        app.model_picker = Some(ListPicker {
+            filter: String::new(),
+            selected: 1,
+            provider_filter: None,
+        });
+        match app.handle_model_picker_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL))
+        {
+            Action::FetchCustomModels { base_url, url, .. } => {
+                assert_eq!(base_url.as_deref(), Some("https://alpha.test/v1"));
+                assert!(url.contains("alpha.test"), "fetched {url}");
+            }
+            _ => panic!("ctrl+r did not fetch the row's provider"),
+        }
     }
 }

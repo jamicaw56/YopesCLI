@@ -65,6 +65,10 @@ pub struct Message {
     pub content: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reasoning: String,
+    /// How long the model spent thinking, in milliseconds: the transcript
+    /// folds the raw lines into "Thought for Ns" once the reply starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_calls: Option<Vec<ToolCall>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -127,6 +131,7 @@ impl Message {
             role,
             content: content.into(),
             reasoning: String::new(),
+            reasoning_ms: None,
             tool_calls: None,
             tool_call_id: None,
             usage: None,
@@ -148,6 +153,7 @@ impl Message {
             role: Role::Tool,
             content: content.into(),
             reasoning: String::new(),
+            reasoning_ms: None,
             tool_calls: None,
             tool_call_id: Some(call_id.into()),
             usage: None,

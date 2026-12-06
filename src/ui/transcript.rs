@@ -1,6 +1,23 @@
 use super::markdown::markdown_lines;
 use super::*;
 
+/// A hint's key as a chip: the key in the secondary accent on a lifted
+/// surface, padded out to `width` so the columns beside it stay aligned.
+pub(super) fn key_chip(key: &str, width: usize) -> Vec<Span<'static>> {
+    let chip = format!(" {key} ");
+    let fill = width.saturating_sub(UnicodeWidthStr::width(chip.as_str()));
+    vec![
+        Span::styled(
+            chip,
+            Style::default()
+                .fg(accent2())
+                .bg(surface(26))
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(" ".repeat(fill)),
+    ]
+}
+
 /// One two-column landing-page hint. These labels are ASCII, so fixed-width
 /// formatting keeps both columns aligned without another layout pass.
 fn landing_hint_row(
@@ -9,13 +26,17 @@ fn landing_hint_row(
     right_key: &'static str,
     right_action: &'static str,
 ) -> Line<'static> {
-    let key = || Style::default().fg(accent2()).add_modifier(Modifier::BOLD);
-    Line::from(vec![
-        Span::styled(format!("{left_key:<9}"), key()),
-        Span::styled(format!("{left_action:<17}"), Style::default().fg(muted())),
-        Span::styled(format!("{right_key:<10}"), key()),
-        Span::styled(format!("{right_action:<16}"), Style::default().fg(muted())),
-    ])
+    let mut spans = key_chip(left_key, 11);
+    spans.push(Span::styled(
+        format!("{left_action:<15}"),
+        Style::default().fg(muted()),
+    ));
+    spans.extend(key_chip(right_key, 12));
+    spans.push(Span::styled(
+        format!("{right_action:<14}"),
+        Style::default().fg(muted()),
+    ));
+    Line::from(spans)
 }
 
 /// How many servers the landing page names before the rest move to `/mcp`.
@@ -243,10 +264,7 @@ pub(super) fn draw_transcript(frame: &mut Frame, app: &mut App, area: Rect) {
             (true, false) => provider.to_owned(),
             (true, true) => "yopes".to_owned(),
         };
-        let mut welcome = vec![Line::styled(
-            heading,
-            Style::default().fg(accent2()).add_modifier(Modifier::BOLD),
-        )];
+        let mut welcome = vec![Line::from(gradient(&heading, accent2(), accent(), true))];
         welcome.push(Line::styled(
             workspace_label(app.working_dir()),
             Style::default().fg(dim()),
@@ -1203,6 +1221,7 @@ mod tests {
             role: Role::Assistant,
             content: String::new(),
             reasoning: String::new(),
+            reasoning_ms: None,
             tool_calls: Some(vec![ToolCall::new("call_edit", "edit_file", "{}")]),
             tool_call_id: None,
             usage: None,
@@ -1226,6 +1245,7 @@ mod tests {
             role: Role::Tool,
             content: "Edited src/main.rs".to_owned(),
             reasoning: String::new(),
+            reasoning_ms: None,
             tool_calls: None,
             tool_call_id: Some("call_edit".to_owned()),
             usage: None,
@@ -1283,6 +1303,7 @@ mod tests {
             role: Role::Assistant,
             content: String::new(),
             reasoning: String::new(),
+            reasoning_ms: None,
             tool_calls: Some(vec![
                 ToolCall::new("call_a", "run_command", r#"{"command":"git status"}"#),
                 ToolCall::new("call_b", "run_command", r#"{"command":"git diff"}"#),
@@ -1300,6 +1321,7 @@ mod tests {
                 role: Role::Tool,
                 content: output.to_owned(),
                 reasoning: String::new(),
+                reasoning_ms: None,
                 tool_calls: None,
                 tool_call_id: Some(id.to_owned()),
                 usage: None,
@@ -1339,6 +1361,7 @@ mod tests {
             role: Role::Assistant,
             content: String::new(),
             reasoning: String::new(),
+            reasoning_ms: None,
             tool_calls: Some(vec![ToolCall::new("call_1", "todo_write", "{}")]),
             tool_call_id: None,
             usage: None,
@@ -1354,6 +1377,7 @@ mod tests {
             role: Role::Tool,
             content: "Wrote 3 todos.".to_owned(),
             reasoning: String::new(),
+            reasoning_ms: None,
             tool_calls: None,
             tool_call_id: Some("call_1".to_owned()),
             usage: None,
@@ -1462,6 +1486,7 @@ mod tests {
                 role: Role::User,
                 content: format!("Question {i}: how do I make the transcript render faster?"),
                 reasoning: String::new(),
+                reasoning_ms: None,
                 tool_calls: None,
                 tool_call_id: None,
                 usage: None,
@@ -1477,6 +1502,7 @@ mod tests {
                      another point\n- a third point"
                 ),
                 reasoning: format!("Reasoning for question {i}\nsecond line\nthird line"),
+                reasoning_ms: None,
                 tool_calls: Some(vec![ToolCall::new(
                     format!("call_{i}"),
                     "read_file",
@@ -1499,6 +1525,7 @@ mod tests {
                 role: Role::Tool,
                 content: "ok".to_owned(),
                 reasoning: String::new(),
+                reasoning_ms: None,
                 tool_calls: None,
                 tool_call_id: Some(format!("call_{i}")),
                 usage: None,
@@ -1605,6 +1632,7 @@ mod tests {
                     role: Role::Assistant,
                     content: String::new(),
                     reasoning: String::new(),
+                    reasoning_ms: None,
                     tool_calls: Some(vec![ToolCall::new(format!("call_{i}"), "todo_write", "{}")]),
                     tool_call_id: None,
                     usage: None,
@@ -1615,6 +1643,7 @@ mod tests {
                     role: Role::Tool,
                     content: "Wrote 3 todos.".to_owned(),
                     reasoning: String::new(),
+                    reasoning_ms: None,
                     tool_calls: None,
                     tool_call_id: Some(format!("call_{i}")),
                     usage: None,

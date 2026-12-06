@@ -195,7 +195,6 @@ fn backdrop_glyph(
     stars: usize,
     phase: usize,
     row: Color,
-    dot: Color,
     x: usize,
     y: usize,
     position: usize,
@@ -222,15 +221,12 @@ fn backdrop_glyph(
             return Some((symbol, blend(Color::Rgb(205, 214, 255), row, 55)));
         }
     }
-    if y % 3 == 0 && x % 8 == 4 {
-        return Some(("·", dot));
-    }
     None
 }
 
-/// A quiet ambient backdrop: a vertical wash in the active theme plus a
-/// sparse dot grid. Widgets draw over it, so empty cells stop looking like a
-/// flat void without competing with the transcript.
+/// A quiet ambient backdrop: a vertical wash in the active theme. Widgets
+/// draw over it, so empty cells stop looking like a flat void without
+/// competing with the transcript.
 ///
 /// Only the background is painted here. Its glyphs land in
 /// `draw_backdrop_glyphs` after every widget: ratatui patches styles, so a
@@ -303,7 +299,6 @@ fn draw_backdrop_glyphs(frame: &mut Frame, area: Rect, canvas: Rect, phase: usiz
         .as_ref()
         .map_or(crate::weather::Weather::Unknown, |sky| sky.weather);
     let stars = sky.as_ref().map_or(0, |sky| sky.stars);
-    let dot = blend(theme.accent2, backdrop_base(&theme), 78);
     let rows = usize::from(area.height);
     let columns = usize::from(area.width);
     let sun = sun_glow(sky.as_ref(), rows, columns);
@@ -349,17 +344,9 @@ fn draw_backdrop_glyphs(frame: &mut Frame, area: Rect, canvas: Rect, phase: usiz
             {
                 continue;
             }
-            let Some((symbol, ink)) = backdrop_glyph(
-                sky.is_some(),
-                weather,
-                stars,
-                phase,
-                color,
-                dot,
-                x,
-                y,
-                position,
-            ) else {
+            let Some((symbol, ink)) =
+                backdrop_glyph(sky.is_some(), weather, stars, phase, color, x, y, position)
+            else {
                 continue;
             };
             cell.set_symbol(symbol);
@@ -553,6 +540,16 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let timeline_picker = app.timeline_picker.clone();
     let agents_picker = app.agents_picker.clone();
     let connect_open = app.connect_open();
+    // A full-window modal covers the dock, so the prompt steps out from under
+    // it: a frame's corners left showing beside a dialog read as a broken box.
+    let covered = app.show_help
+        || app.changelog.is_some()
+        || app.approval.is_some()
+        || app.settings_open
+        || app.customize_open
+        || app.stats.is_some()
+        || session_picker.is_some()
+        || app.subagent_view.is_some();
     // The progress panel steps aside once every task is done: a finished
     // checklist means finished work, not a panel parked over the composer.
     let tasks = app.session.tasks.iter().any(|task| !task.done);
@@ -566,6 +563,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         || timeline_picker.is_some()
         || agents_picker.is_some()
         || app.settings_open
+        || app.customize_open
         || app.stats.is_some()
         || app.subagent_view.is_some()
     {
@@ -718,7 +716,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         draw_progress(frame, app, chunks[index]);
         index += 1;
     }
-    draw_composer(frame, app, chunks[index]);
+    if covered {
+        app.composer_area = None;
+    } else {
+        draw_composer(frame, app, chunks[index]);
+    }
     draw_footer(frame, app, chunks[index + 1]);
 
     let spinner = app.spinner;
@@ -731,6 +733,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         draw_stats(frame, app, area);
     } else if app.show_help {
         draw_help(frame, app, area);
+    } else if app.customize_open {
+        draw_customize(frame, app, area);
     } else if app.settings_open {
         draw_settings(frame, app, area);
     } else if let Some(session_picker) = &session_picker {
@@ -826,6 +830,26 @@ fn usage_label(usage: Usage) -> String {
     text
 }
 
+/// A hairline that fades from `from` to `to` along its length, drawn in a
+/// dozen bands: a rule that stops dead at the edge reads as a wall, one that
+/// sinks into the backdrop reads as light.
+fn fade_rule(fill: usize, from: Color, to: Color) -> Vec<Span<'static>> {
+    const BANDS: usize = 12;
+    if fill == 0 {
+        return Vec::new();
+    }
+    let bands = fill.min(BANDS);
+    let mut spans = Vec::with_capacity(bands);
+    let mut used = 0usize;
+    for band in 1..=bands {
+        let cells = fill * band / bands - used;
+        used += cells;
+        let style = Style::default().fg(blend(from, to, band * 100 / bands));
+        spans.push(Span::styled("─".repeat(cells), style));
+    }
+    spans
+}
+
 /// A turn header: the speaker's rail, the name, then a rule that runs to the
 /// edge. A finished reply's stats ride the rule's right end, where they belong
 /// to the turn instead of floating under it as one more faint line.
@@ -852,7 +876,11 @@ fn turn_header(role: &str, width: u16, rail: Color, meta: Option<String>) -> Lin
         Span::styled(" ", Style::default().fg(dim())),
     ];
     if fill > 0 {
-        spans.push(Span::styled("─".repeat(fill), Style::default().fg(dim())));
+        spans.extend(fade_rule(
+            fill,
+            dim(),
+            backdrop_base(&crate::theme::current()),
+        ));
     }
     if let Some(meta) = meta {
         spans.push(Span::styled(" ", Style::default().fg(dim())));
@@ -939,15 +967,32 @@ fn reasoning_lines(message: &Message, streaming: bool, expanded: bool) -> Vec<Li
         }
         return output;
     }
+    // A finished reply folds the whole thought into one line: the reader asked
+    // for the time it took, not for the transcript of the deliberation.
+    let label = thought_label(message.reasoning_ms);
     let text = if lines.len() > 2 {
-        format!("{} … {} lines of thinking", lines[0], lines.len())
+        format!("{label} · {} lines", lines.len())
     } else {
-        lines.join(" ")
+        format!("{label} · {}", lines.join(" "))
     };
     vec![Line::from(vec![
         Span::styled("▸ ", Style::default().fg(muted())),
         Span::styled(text, Style::default().fg(muted())),
     ])]
+}
+
+/// `Thought for 20s`, or `Thought` when the duration was not recorded (a
+/// session saved before timings existed).
+fn thought_label(ms: Option<u64>) -> String {
+    let Some(ms) = ms else {
+        return "Thought".to_owned();
+    };
+    let secs = (ms / 1000).max(1);
+    if secs < 60 {
+        format!("Thought for {secs}s")
+    } else {
+        format!("Thought for {}m {}s", secs / 60, secs % 60)
+    }
 }
 
 fn padded(area: Rect, horizontal: u16) -> Rect {
@@ -1051,40 +1096,61 @@ mod tests {
     use crate::session::{Message, Role};
     use ratatui::{style::Color, text::Line};
 
-    /// The dot grid is painted after the widgets, so a span that names no
-    /// color cannot inherit the dot's faint foreground: every letter keeps its
-    /// own color while the grid still shows through the empty cells.
+    /// A static theme paints no decoration glyph at all: only the wash sits
+    /// behind the conversation. The weather and star glyphs stay, but only
+    /// theme `auto` turns them on.
     #[test]
-    fn the_dot_grid_never_tints_text() {
-        use ratatui::{Terminal, backend::TestBackend};
+    fn a_static_theme_paints_no_backdrop_glyphs() {
+        use crate::weather::Weather;
 
-        let mut app = crate::app::test_app();
-        app.session
-            .messages
-            .push(Message::new(Role::User, "hello world, a line with letters"));
-        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        terminal.draw(|frame| super::draw(frame, &mut app)).unwrap();
-
-        let theme = crate::theme::current();
-        let dot = super::blend(theme.accent2, super::backdrop_base(&theme), 78);
-        let mut glyphs = 0;
-        let mut dots = 0;
-        for cell in terminal.backend().buffer().content() {
-            if cell.symbol() == "·" && cell.fg == dot {
-                dots += 1;
-            }
-            if cell.symbol().chars().any(char::is_alphanumeric) {
-                glyphs += 1;
-                assert_ne!(
-                    cell.fg,
-                    dot,
-                    "text inherited the dot color: {:?}",
-                    cell.symbol()
+        for y in 0..40 {
+            for x in 0..120 {
+                assert!(
+                    super::backdrop_glyph(false, Weather::Unknown, 0, 0, Color::Reset, x, y, 10)
+                        .is_none(),
+                    "a glyph came back at {x},{y}"
                 );
             }
         }
-        assert!(glyphs > 0, "nothing rendered");
-        assert!(dots > 0, "the dot grid stopped drawing");
+        // `auto` keeps its sky: that switch is the one place glyphs belong.
+        assert!(
+            (0..60).any(|y| (0..60).any(|x| super::backdrop_glyph(
+                true,
+                Weather::Clear,
+                100,
+                0,
+                Color::Reset,
+                x,
+                y,
+                10
+            )
+            .is_some())),
+            "the star field stopped drawing"
+        );
+    }
+
+    /// A finished reply folds its thinking into one line that names how long
+    /// it took, and an old session without timings still reads.
+    #[test]
+    fn a_finished_thought_reports_its_duration() {
+        use super::{reasoning_lines, thought_label};
+
+        let mut message = Message::new(Role::Assistant, "the answer");
+        message.reasoning = "first line\nsecond line".to_owned();
+        message.reasoning_ms = Some(20_400);
+        let lines = reasoning_lines(&message, false, false);
+        assert_eq!(
+            text_of(&lines[0]),
+            "▸ Thought for 20s · first line second line"
+        );
+        assert_eq!(thought_label(Some(65_000)), "Thought for 1m 5s");
+        assert_eq!(thought_label(None), "Thought");
+        // A session saved before the timing existed keeps its line.
+        message.reasoning_ms = None;
+        assert!(text_of(&reasoning_lines(&message, false, false)[0]).starts_with("▸ Thought"));
+        // While the model is still thinking, the lines themselves are shown.
+        let streaming = reasoning_lines(&message, true, false);
+        assert!(text_of(&streaming[0]).contains("first line"));
     }
 
     fn text_of(line: &Line<'_>) -> String {
@@ -1119,6 +1185,38 @@ mod tests {
             !text.contains("out"),
             "the meta still crowds the row: {text}"
         );
+    }
+
+    /// A turn rule fades into the backdrop: each band sits closer to the
+    /// canvas than the one before it, so the rule has no visible end.
+    #[test]
+    fn a_turn_rule_fades_toward_the_canvas() {
+        use super::{backdrop_base, dim, fade_rule};
+
+        let base = backdrop_base(&crate::theme::current());
+        let spans = fade_rule(24, dim(), base);
+        let cells: usize = spans.iter().map(|span| span.content.chars().count()).sum();
+        assert_eq!(cells, 24, "the rule must still fill its row");
+        let Color::Rgb(br, bg, bb) = base else {
+            panic!("the backdrop base is a color");
+        };
+        let distance = |color: Color| match color {
+            Color::Rgb(r, g, b) => {
+                (i32::from(r) - i32::from(br)).abs()
+                    + (i32::from(g) - i32::from(bg)).abs()
+                    + (i32::from(b) - i32::from(bb)).abs()
+            }
+            other => panic!("a band lost its color: {other:?}"),
+        };
+        let bands: Vec<i32> = spans
+            .iter()
+            .map(|span| distance(span.style.fg.expect("a band color")))
+            .collect();
+        assert!(
+            bands.windows(2).all(|pair| pair[0] >= pair[1]),
+            "the fade runs backwards: {bands:?}"
+        );
+        assert_eq!(bands.last().copied(), Some(0), "the edge is not the canvas");
     }
 
     /// A status line cut to its column ends with an ellipsis, never mid-word

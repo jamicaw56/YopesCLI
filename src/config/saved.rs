@@ -69,6 +69,23 @@ pub(super) struct SavedConfig {
     /// UI theme name; one of the built-ins in `crate::theme`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) theme: Option<String>,
+    /// Ask providers for HTTP/2 over ALPN; absent means on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) http2: Option<bool>,
+    /// Proxy URL overriding `HTTPS_PROXY`, for a network that sets neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) proxy: Option<String>,
+    /// Extra root certificate bundle (PEM), for a corporate gateway.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) ca_bundle: Option<String>,
+    /// Extra headers sent on every provider request, such as `HTTP-Referer`
+    /// or an organization id a gateway insists on.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) headers: BTreeMap<String, String>,
+    /// Per-role color overrides from `/settings` → Customize, role -> rgb.
+    /// Absent when the user never customized anything.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) custom_theme: BTreeMap<String, [u8; 3]>,
     /// Shift+Tab permission mode: on, yolo or ask. Dangerous is never saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) permission: Option<String>,
@@ -88,6 +105,9 @@ pub(super) struct SavedConfig {
     /// `<base>/images/generations`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) image_url: Option<String>,
+    /// Endpoint chat-mode requests go to; absent means the provider's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) chat_url: Option<String>,
 }
 
 fn auto_compact_default() -> bool {
@@ -138,12 +158,18 @@ impl SavedConfig {
             discord_off: false,
             reasoning_effort: None,
             theme: None,
+            custom_theme: BTreeMap::new(),
+            http2: None,
+            proxy: None,
+            ca_bundle: None,
+            headers: BTreeMap::new(),
             permission: None,
             diff_sides: None,
             last_seen_version: None,
             weather: None,
             music: false,
             image_url: None,
+            chat_url: None,
         }
     }
 }
@@ -758,6 +784,16 @@ pub(crate) fn save_image_url(path: &Path, value: Option<String>) -> Result<()> {
     })
 }
 
+/// Store the endpoint chat mode calls, or clear it with `None` so the
+/// provider's own base URL is used again.
+pub(crate) fn save_chat_url(path: &Path, value: Option<String>) -> Result<()> {
+    update_saved(path, |saved| {
+        saved.chat_url = value
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+    })
+}
+
 /// The Discord application id Rich Presence uses: the shared one until the user
 /// points it at their own application, and `None` once they turned it off.
 pub(crate) fn load_discord_client_id(path: &Path) -> Option<String> {
@@ -798,6 +834,67 @@ pub(crate) fn enable_discord(path: &Path) -> Result<()> {
     update_saved(path, |saved| saved.discord_off = false)
 }
 
+/// The network knobs every HTTP client is built from.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Network {
+    /// Ask providers for HTTP/2 over ALPN; on unless saved off.
+    pub http2: bool,
+    pub proxy: Option<String>,
+    pub ca_bundle: Option<String>,
+    pub headers: BTreeMap<String, String>,
+}
+
+/// The saved network settings, with HTTP/2 on for a config that never chose.
+pub(crate) fn load_network(path: &Path) -> Network {
+    let saved = load_saved(path).ok().flatten();
+    let Some(saved) = saved else {
+        return Network {
+            http2: true,
+            ..Network::default()
+        };
+    };
+    Network {
+        http2: saved.http2.unwrap_or(true),
+        proxy: saved.proxy,
+        ca_bundle: saved.ca_bundle,
+        headers: saved.headers,
+    }
+}
+
+/// Store whether providers may use HTTP/2.
+pub(crate) fn save_http2(path: &Path, value: bool) -> Result<()> {
+    update_saved(path, |saved| saved.http2 = Some(value))
+}
+
+/// Store or clear the proxy URL; an empty value clears it and leaves the
+/// environment's own `HTTPS_PROXY` in charge.
+pub(crate) fn save_proxy(path: &Path, value: Option<String>) -> Result<()> {
+    update_saved(path, |saved| {
+        saved.proxy = value
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+    })
+}
+
+/// Store or clear the extra certificate bundle path.
+pub(crate) fn save_ca_bundle(path: &Path, value: Option<String>) -> Result<()> {
+    update_saved(path, |saved| {
+        saved.ca_bundle = value
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+    })
+}
+
+/// Replace the extra provider headers.
+pub(crate) fn save_headers(path: &Path, headers: &BTreeMap<String, String>) -> Result<()> {
+    update_saved(path, |saved| saved.headers = headers.clone())
+}
+
+/// Clear every extra provider header.
+pub(crate) fn clear_headers(path: &Path) -> Result<()> {
+    update_saved(path, |saved| saved.headers.clear())
+}
+
 /// Store or clear the reasoning effort, in place; an empty value clears.
 pub(crate) fn save_reasoning_effort(path: &Path, value: Option<String>) -> Result<()> {
     update_saved(path, |saved| {
@@ -810,6 +907,20 @@ pub(crate) fn save_reasoning_effort(path: &Path, value: Option<String>) -> Resul
 /// Store the UI theme name, in place.
 pub(crate) fn save_theme(path: &Path, value: &str) -> Result<()> {
     update_saved(path, |saved| saved.theme = Some(value.to_owned()))
+}
+
+/// The color overrides saved by the customize screen.
+pub(crate) fn load_custom_theme(path: &Path) -> BTreeMap<String, [u8; 3]> {
+    load_saved(path)
+        .ok()
+        .flatten()
+        .map(|saved| saved.custom_theme)
+        .unwrap_or_default()
+}
+
+/// Replace the saved color overrides: an empty map clears them.
+pub(crate) fn save_custom_theme(path: &Path, colors: &BTreeMap<String, [u8; 3]>) -> Result<()> {
+    update_saved(path, |saved| saved.custom_theme = colors.clone())
 }
 
 /// Store the permission mode, in place. Dangerous is never stored, so a

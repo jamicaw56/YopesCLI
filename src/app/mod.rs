@@ -111,6 +111,9 @@ struct ActiveRequest {
     prompt_tokens: u64,
     usage: Option<(u64, u64)>,
     tool_progress: Option<(String, String, u64)>,
+    /// When the first reasoning chunk landed: the transcript reports
+    /// "Thought for Ns" from the gap to the first reply token.
+    reasoning_start: Option<Instant>,
     /// Set once this request has cleared the failure it recovered from, so the
     /// transcript is swept once per reply rather than once per delta.
     recovered: bool,
@@ -392,6 +395,12 @@ pub struct App {
     pub settings_open: bool,
     /// Row of the `/settings` popup the arrow keys act on.
     pub settings_index: usize,
+    /// Whether the customize screen opened from `/settings` is up.
+    pub customize_open: bool,
+    /// Role of `crate::theme::CUSTOM_ROLES` the customize arrows act on.
+    pub customize_index: usize,
+    /// The overrides in place when the screen opened: Esc puts them back.
+    customize_before: Vec<Option<Color>>,
     /// Popup picker opened by `/provider models` with no argument.
     pub model_picker: Option<ListPicker>,
     /// The models offered by every connected provider, rebuilt when the
@@ -594,6 +603,9 @@ impl App {
             settings_open: false,
             stats: None,
             settings_index: 0,
+            customize_open: false,
+            customize_index: 0,
+            customize_before: Vec::new(),
             model_picker: None,
             model_choices: Vec::new(),
             fetching_models: false,

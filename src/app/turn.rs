@@ -442,6 +442,7 @@ impl App {
             prompt_tokens: prompt_chars as u64 / 4,
             usage: None,
             tool_progress: None,
+            reasoning_start: None,
             ttft_ms: None,
             recovered: false,
             compacting,
@@ -561,6 +562,11 @@ impl App {
                     "discord" => self.set_discord(&value),
                     "music" => self.set_music(&value),
                     "image-endpoint" | "image" | "images" => self.set_image_endpoint(&value),
+                    "chat-endpoint" | "chat" => self.set_chat_endpoint(&value),
+                    "http2" => self.set_http2(&value),
+                    "proxy" => self.set_proxy(&value),
+                    "ca" | "cert" | "ca-bundle" => self.set_custom_ca(&value),
+                    "header" | "headers" => self.set_header(&value),
                     "" => self.show_settings(),
                     other => self.error(format!("Unknown setting `{other}` · /set {SET_KEYS}")),
                 }
@@ -817,11 +823,12 @@ impl App {
         };
         let message = format!(
             "Settings · tools {} · mode {} · theme {} · effort {effort} · \
-             auto compact {auto_compact} · diff {diff} · system {system} · image {} · /set {SET_KEYS}",
+             auto compact {auto_compact} · diff {diff} · system {system} · image {} · chat {} · /set {SET_KEYS}",
             self.tools_mode.label(),
             self.mode.label(),
             crate::theme::current_name(),
             self.backend.image_url().unwrap_or("provider default"),
+            self.backend.chat_url().unwrap_or("provider default"),
         );
         self.info(message);
     }
@@ -891,6 +898,183 @@ impl App {
             self.info(format!("Theme: {}", crate::theme::current_name()));
         } else {
             self.error(format!("Usage: /set theme <{}>", crate::theme::names()));
+        }
+    }
+
+    /// `/set http2 [on|off]`: whether provider clients may speak HTTP/2.
+    pub(crate) fn set_http2(&mut self, value: &str) {
+        let value = value.trim().to_ascii_lowercase();
+        let on = match value.as_str() {
+            "" => {
+                self.info(format!(
+                    "HTTP/2: {} · /set http2 on|off",
+                    if config::load_network(&self.config_path).http2 {
+                        "on"
+                    } else {
+                        "off"
+                    }
+                ));
+                return;
+            }
+            "on" | "true" | "yes" => true,
+            "off" | "false" | "no" => false,
+            other => {
+                self.error(format!("Usage: /set http2 on|off, not `{other}`"));
+                return;
+            }
+        };
+        if let Err(error) = config::save_http2(&self.config_path, on) {
+            self.error(format!("Could not save HTTP/2: {error:#}"));
+            return;
+        }
+        self.reload_network();
+        self.info(format!(
+            "HTTP/2: {} — clients rebuilt",
+            if on { "on" } else { "off, HTTP/1.1" }
+        ));
+    }
+
+    /// `/set proxy <url|off>`: a proxy for every outbound client. `off` hands
+    /// the choice back to the environment's own `HTTPS_PROXY`.
+    pub(crate) fn set_proxy(&mut self, value: &str) {
+        let value = value.trim();
+        let from_env = value.is_empty()
+            || value.eq_ignore_ascii_case("off")
+            || value.eq_ignore_ascii_case("env");
+        if !from_env
+            && !(value.starts_with("http://")
+                || value.starts_with("https://")
+                || value.starts_with("socks5://"))
+        {
+            self.error("Usage: /set proxy <http://host:port|off>");
+            return;
+        }
+        let saved = if from_env {
+            None
+        } else {
+            Some(value.to_owned())
+        };
+        if let Err(error) = config::save_proxy(&self.config_path, saved.clone()) {
+            self.error(format!("Could not save the proxy: {error:#}"));
+            return;
+        }
+        self.reload_network();
+        match saved {
+            Some(proxy) => self.info(format!("Proxy: {proxy} — clients rebuilt")),
+            None => {
+                self.info("Proxy: environment · HTTPS_PROXY / ALL_PROXY / NO_PROXY are honored")
+            }
+        }
+    }
+
+    /// `/set ca <path|off>`: an extra root certificate bundle for a gateway
+    /// that re-signs TLS.
+    pub(crate) fn set_custom_ca(&mut self, value: &str) {
+        let value = value.trim();
+        let cleared = value.is_empty() || value.eq_ignore_ascii_case("off");
+        let saved = if cleared {
+            None
+        } else {
+            Some(value.to_owned())
+        };
+        if let Some(path) = &saved
+            && !std::path::Path::new(path).is_file()
+        {
+            self.error(format!("No certificate bundle at {path}"));
+            return;
+        }
+        if let Err(error) = config::save_ca_bundle(&self.config_path, saved.clone()) {
+            self.error(format!("Could not save the certificate bundle: {error:#}"));
+            return;
+        }
+        self.reload_network();
+        match (saved, crate::net::warning()) {
+            (Some(path), None) => self.info(format!("Extra roots: {path}")),
+            (Some(_), Some(warning)) => self.error(warning),
+            (None, _) => self.info("Extra roots: off — the system trust store only"),
+        }
+    }
+
+    /// `/set header <Name: Value>`: one extra header on every provider
+    /// request. `Name off` removes it, `off` clears them all.
+    pub(crate) fn set_header(&mut self, value: &str) {
+        let value = value.trim();
+        let mut headers = config::load_network(&self.config_path).headers;
+        if value.is_empty() {
+            self.info(format!(
+                "Extra headers: {} · /set header Name: Value · /set header Name off · /set header off",
+                if headers.is_empty() {
+                    "none".to_owned()
+                } else {
+                    headers.keys().cloned().collect::<Vec<_>>().join(", ")
+                }
+            ));
+            return;
+        }
+        if value.eq_ignore_ascii_case("off") {
+            if let Err(error) = config::clear_headers(&self.config_path) {
+                self.error(format!("Could not clear the headers: {error:#}"));
+                return;
+            }
+            self.reload_network();
+            self.info("Extra headers: none");
+            return;
+        }
+        // "Name off" removes one; "Name: Value" sets one.
+        if let Some(name) = value
+            .strip_suffix(" off")
+            .or_else(|| value.strip_suffix(" OFF"))
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        {
+            headers.remove(name);
+            if let Err(error) = config::save_headers(&self.config_path, &headers) {
+                self.error(format!("Could not save the headers: {error:#}"));
+                return;
+            }
+            self.reload_network();
+            self.info(format!("Removed header {name}"));
+            return;
+        }
+        let Some((name, header)) = value.split_once(':') else {
+            self.error("Usage: /set header Name: Value");
+            return;
+        };
+        let (name, header) = (name.trim(), header.trim());
+        if name.is_empty() || header.is_empty() {
+            self.error("Usage: /set header Name: Value");
+            return;
+        }
+        if reqwest::header::HeaderName::from_bytes(name.as_bytes()).is_err()
+            || reqwest::header::HeaderValue::from_str(header).is_err()
+        {
+            self.error(format!("`{name}: {header}` is not a valid HTTP header"));
+            return;
+        }
+        headers.insert(name.to_owned(), header.to_owned());
+        if let Err(error) = config::save_headers(&self.config_path, &headers) {
+            self.error(format!("Could not save the headers: {error:#}"));
+            return;
+        }
+        self.reload_network();
+        self.info(format!("Header set: {name} · {} in total", headers.len()));
+    }
+
+    /// Re-read the network settings and hand the provider a fresh client, so a
+    /// `/set` takes effect on the next request instead of the next run.
+    fn reload_network(&mut self) {
+        let network = config::load_network(&self.config_path);
+        crate::net::configure(
+            network.http2,
+            network.proxy.clone(),
+            network.ca_bundle.clone(),
+            &network.headers,
+        );
+        if let Err(error) = self.backend.reload_client() {
+            self.error(format!("Could not rebuild the HTTP client: {error:#}"));
+        }
+        if let Some(warning) = crate::net::warning() {
+            self.error(warning);
         }
     }
 
@@ -1570,6 +1754,11 @@ pub(crate) mod tests {
             diff_sides: None,
             music: false,
             image_url: None,
+            http2: true,
+            proxy: None,
+            ca_bundle: None,
+            headers: Default::default(),
+            chat_url: None,
         };
         let backend = Backend::new(&config).expect("backend");
         App::new(
@@ -1808,6 +1997,7 @@ pub(crate) mod tests {
             prompt_tokens: 10,
             usage: None,
             tool_progress: None,
+            reasoning_start: None,
             ttft_ms: None,
             recovered: false,
             compacting: None,
@@ -1837,6 +2027,7 @@ pub(crate) mod tests {
             prompt_tokens: 10,
             usage: None,
             tool_progress: None,
+            reasoning_start: None,
             ttft_ms: None,
             recovered: false,
             compacting: None,

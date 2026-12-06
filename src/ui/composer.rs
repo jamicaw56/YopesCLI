@@ -16,13 +16,8 @@ pub(super) fn draw_header(frame: &mut Frame, app: &mut App, area: Rect) {
     );
     let right_width = UnicodeWidthStr::width(right.as_str()) as u16;
     let brand_width: u16 = 7; // "◆ yopes"
-    let mut spans = vec![
-        Span::styled("◆ ", Style::default().fg(accent2())),
-        Span::styled(
-            "yopes",
-            Style::default().fg(accent2()).add_modifier(Modifier::BOLD),
-        ),
-    ];
+    let mut spans = vec![Span::styled("◆ ", Style::default().fg(accent2()))];
+    spans.extend(gradient("yopes", accent2(), accent(), true));
     let mut used = brand_width;
     // The workspace drops before the model does: where you are matters, but
     // which model answers matters more while a turn runs.
@@ -113,46 +108,46 @@ pub(super) fn composer_height(app: &App, width: u16, height: u16) -> u16 {
     let content_width = width.saturating_sub(6).max(1);
     let lines = wrapped_line_count(&app.input.with_cursor(), content_width);
     // A short terminal keeps its transcript rows: the composer shrinks first.
-    let max = (height.saturating_sub(9) / 2).clamp(1, 6);
-    (lines as u16).clamp(1, max)
+    let max = (height.saturating_sub(10) / 2).clamp(1, 6);
+    // Two rows are the frame the text sits in.
+    (lines as u16).clamp(1, max) + 2
 }
 
 pub(super) fn draw_composer(frame: &mut Frame, app: &mut App, area: Rect) {
-    if area.width < 8 || area.height == 0 {
+    if area.width < 8 || area.height < 3 {
         return;
     }
-    // A band, not a box: the tint is the field and a single rail marks where
-    // typing starts. The old card cost two extra rows on every frame and
-    // repeated the border the status rule already drew.
+    // The prompt is the one box the reader types inside, so it wears the same
+    // rounded frame and two-column gutter as every other box: one border, one
+    // place the text starts, and no rail to explain.
     let bg = surface(7);
-    frame.render_widget(Block::default().style(Style::default().bg(bg)), area);
     let pulse = matches!(app.send_pulse, Some(mark) if app.spinner.saturating_sub(mark) < 5);
-    let rail_color = if app.tools_mode == ToolsMode::Auto {
-        // The armed permission mode colors the rail: the one cue that matters
+    let border = if app.tools_mode == ToolsMode::Auto {
+        // The armed permission mode colors the frame: the one cue that matters
         // before the next keystroke runs commands.
         warning()
     } else if pulse {
-        // Input registered, turn running: the rail flashes for half a second.
+        // Input registered, turn running: the frame flashes for half a second.
         blend(accent2(), text(), 50)
     } else if app.is_busy() {
         muted()
     } else {
         accent2()
     };
-    let rail_x = area.x.saturating_add(2);
-    {
-        let buffer = frame.buffer_mut();
-        for row in area.y..area.y.saturating_add(area.height) {
-            // A thin rail, not the caret's full block: the two bars sit two
-            // columns apart and only the caret is solid.
-            buffer.set_string(rail_x, row, "▏", Style::default().fg(rail_color).bg(bg));
-        }
-    }
-    let target = Rect {
-        x: area.x.saturating_add(4),
-        width: area.width.saturating_sub(6),
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(border))
+        .style(Style::default().bg(bg))
+        .padding(Padding::new(2, 2, 0, 0));
+    // The frame sits on the shell's two-column margin, so the prompt lines up
+    // with the transcript and the status row instead of touching both edges.
+    let field = Rect {
+        x: area.x.saturating_add(2),
+        width: area.width.saturating_sub(4),
         ..area
     };
+    let target = block.inner(field);
+    frame.render_widget(block, field);
     app.composer_area = Some(target);
     if target.width == 0 || target.height == 0 {
         return;
@@ -742,10 +737,16 @@ pub(super) fn draw_footer(frame: &mut Frame, app: &mut App, area: Rect) {
     // staying blank: the status row is always on screen, so it is the one
     // place a hint never costs the conversation a line.
     if live.is_empty() {
-        live.push(Span::styled(
-            "enter send · / commands · F1 help",
-            Style::default().fg(dim()),
-        ));
+        // The keys carry the accent and the words that say what they do stay
+        // quiet: the idle row points at the three ways in instead of reading
+        // as one more gray sentence.
+        for (index, part) in ["enter", " send · ", "/", " commands · ", "F1", " help"]
+            .into_iter()
+            .enumerate()
+        {
+            let color = if index % 2 == 0 { accent2() } else { dim() };
+            live.push(Span::styled(part, Style::default().fg(color)));
+        }
     }
     // The live line stops with an ellipsis before the numbers on the right:
     // a long provider reason cannot run into the context load.
@@ -950,19 +951,23 @@ mod tests {
         terminal
             .draw(|frame| crate::ui::draw(frame, &mut app))
             .unwrap();
-        // The prompt band is tinted and rail-marked; the status row under it
-        // is not, so the two zones separate without a rule between them.
-        let prompt = screen_row(&terminal, 22);
-        assert!(
-            prompt.chars().nth(2) == Some('▏'),
-            "the prompt rail is missing: {prompt}"
-        );
+        // The prompt is framed and tinted; the status row under the frame is
+        // not, so the two zones separate without a rule between them.
+        let bottom = screen_row(&terminal, 22);
+        assert!(bottom.contains('╰'), "the frame floor is missing: {bottom}");
+        let prompt = screen_row(&terminal, 21);
+        assert!(prompt.contains('│'), "the frame side is missing: {prompt}");
         assert_ne!(
-            terminal.backend().buffer()[(5, 22)].bg,
+            terminal.backend().buffer()[(5, 21)].bg,
             Color::Reset,
             "the prompt band is not tinted: {prompt}"
         );
         let footer = screen_row(&terminal, 23);
+        assert_ne!(
+            terminal.backend().buffer()[(5, 23)].bg,
+            terminal.backend().buffer()[(5, 21)].bg,
+            "the status row sits inside the prompt band"
+        );
         assert!(!footer.contains("Alt+H sessions"));
         assert!(footer.contains("build"), "{footer}");
         assert!(footer.contains("[ON]"), "{footer}");
@@ -1021,10 +1026,10 @@ mod tests {
             .collect()
     }
 
-    /// The prompt is a tinted band with one rail: no box, no border rows, and
-    /// the click map still covers the text it draws.
+    /// The prompt wears the same rounded frame as every other box, and the
+    /// click map still covers the text row it draws.
     #[test]
-    fn the_composer_is_a_band_with_one_rail() {
+    fn the_composer_is_a_framed_field() {
         use ratatui::{Terminal, backend::TestBackend};
 
         let mut app = crate::app::test_app();
@@ -1041,18 +1046,20 @@ mod tests {
             .position(|row| row.contains("hello"))
             .unwrap_or_else(|| panic!("no prompt: {rows:#?}"));
         assert!(
-            prompt as u16 >= 22,
+            prompt as u16 >= 20,
             "the prompt sits in the dock: {rows:#?}"
         );
-        assert!(rows[prompt].contains('▏'), "{}", rows[prompt]);
-        // Nothing boxed the prompt: no corners anywhere in the bottom dock.
-        for row in &rows[prompt.saturating_sub(1)..] {
-            assert!(
-                !row.contains('╭') && !row.contains('╰') && !row.contains('│'),
-                "the prompt still has a frame: {row}"
-            );
-        }
-        // The click map covers the text band, not a border row.
+        // The frame: corners above and below, sides on the text row.
+        assert!(rows[prompt].contains('│'), "{}", rows[prompt]);
+        assert!(
+            rows[prompt - 1].contains('╭') && rows[prompt - 1].contains('╮'),
+            "{}",
+            rows[prompt - 1]
+        );
+        assert!(rows[prompt + 1].contains('╰'), "{}", rows[prompt + 1]);
+        // The frame sits on the shell margin, the text two columns inside it.
+        assert!(rows[prompt].starts_with("  │  hello"), "{}", rows[prompt]);
+        // The click map covers the text row, not a border row.
         let area = app.composer_area.expect("composer area");
         assert_eq!(u16::from(area.y), prompt as u16);
     }

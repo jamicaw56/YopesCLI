@@ -45,6 +45,8 @@ pub(super) fn draw_approval(
         width,
         height,
     );
+    scrim(frame, popup);
+    shadow(frame, popup);
     frame.render_widget(Clear, popup);
 
     // The border breathes between the two accents instead of blinking bold:
@@ -88,7 +90,7 @@ pub(super) fn draw_approval(
             ),
             Span::styled(" [Esc] Deny ", Style::default().fg(error())),
         ]))
-        .padding(Padding::new(1, 1, 1, 1));
+        .padding(Padding::new(2, 2, 1, 1));
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
     if inner.width == 0 || inner.height == 0 {

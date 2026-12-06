@@ -69,12 +69,36 @@ impl App {
         }
     }
 
+    /// Fold the thinking time into the reply above it: the first answer token
+    /// turns the raw reasoning lines into "Thought for Ns".
+    fn finish_reasoning(&mut self) {
+        let Some(start) = self
+            .active
+            .as_mut()
+            .and_then(|active| active.reasoning_start.take())
+        else {
+            return;
+        };
+        let Some(message) = self.session.messages.last_mut() else {
+            return;
+        };
+        if message.reasoning_ms.is_none() && !message.reasoning.trim().is_empty() {
+            message.reasoning_ms = Some(
+                u64::try_from(start.elapsed().as_millis())
+                    .unwrap_or(0)
+                    .max(1),
+            );
+        }
+    }
+
     pub(crate) fn on_stream_event(&mut self, event: StreamEvent) -> Action {
         match event {
             StreamEvent::Delta { request_id, text }
                 if self.active_request_id() == Some(request_id) =>
             {
                 self.stream_recovered();
+                // The reply started: the thinking it took is now a duration.
+                self.finish_reasoning();
                 if let Some(compaction) = self
                     .active
                     .as_mut()
@@ -96,6 +120,11 @@ impl App {
                     .as_ref()
                     .is_some_and(|active| active.compacting.is_none())
                 {
+                    if let Some(active) = self.active.as_mut()
+                        && active.reasoning_start.is_none()
+                    {
+                        active.reasoning_start = Some(std::time::Instant::now());
+                    }
                     if let Some(message) = self.session.messages.last_mut() {
                         message.reasoning.push_str(&text);
                     }
@@ -171,6 +200,7 @@ impl App {
             }
             StreamEvent::Done { request_id } if self.active_request_id() == Some(request_id) => {
                 self.retry = None;
+                self.finish_reasoning();
                 // Fold this request's billed tokens into the session total.
                 if let Some((prompt, completion)) = self.active.as_ref().and_then(|a| a.usage) {
                     self.spent_prompt_tokens = self.spent_prompt_tokens.saturating_add(prompt);

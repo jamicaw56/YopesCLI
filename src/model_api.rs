@@ -17,10 +17,9 @@ pub async fn fetch_models(
     key: Option<&str>,
     protocol: Protocol,
 ) -> Result<Vec<(String, String)>> {
-    let client = reqwest::Client::builder()
+    let client = crate::net::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30))
-        .user_agent(concat!("yopes/", env!("CARGO_PKG_VERSION")))
         .build()
         .context("creating the models client")?;
     let mut request = client.get(url.trim());

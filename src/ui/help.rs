@@ -81,8 +81,7 @@ pub(super) fn help_section(title: &'static str) -> Line<'static> {
 
 pub(super) fn help_row(key: impl Into<String>, description: &'static str) -> Line<'static> {
     let key = key.into();
-    Line::from(vec![
-        Span::styled(format!("{key:<14}"), Style::default().fg(text())),
-        Span::styled(description, Style::default().fg(muted())),
-    ])
+    let mut spans = key_chip(&key, 14);
+    spans.push(Span::styled(description, Style::default().fg(muted())));
+    Line::from(spans)
 }

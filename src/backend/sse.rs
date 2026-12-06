@@ -14,9 +14,11 @@ use crate::session::ToolCall;
 
 /// How long a stream may go silent before we stop waiting on it.
 ///
-/// Long reasoning can pause for a while between chunks, so this is generous;
-/// without it a dropped connection stalls the response with no way to finish.
-const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(180);
+/// A provider that stops sending bytes has usually hung: a proxy holding the
+/// connection, a dropped socket the OS has not noticed yet. Sixty seconds is
+/// long enough for a slow first token on a big model and short enough that a
+/// hang becomes a retry instead of a spinner that never ends.
+const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// A stream that went silent or closed before the response finished: a
 /// dropped connection, a proxy timeout, or a provider that stopped halfway.

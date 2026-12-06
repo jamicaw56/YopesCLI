@@ -39,8 +39,10 @@ mod tests {
         assert!(!chat.contains("Working directory"), "{chat}");
         assert!(agent.contains("Project Markdown context"), "{agent}");
         assert!(agent.contains("cargo build is allowed"), "{agent}");
-        // The writing style rides on both: it is about prose, not tools.
-        assert!(chat.contains("Writing style"), "{chat}");
+        // The agent writing style stays out of chat: it asks for bullets and
+        // paths, and a chat turn answers in prose.
+        assert!(!chat.contains("Writing style"), "{chat}");
+        assert!(agent.contains("Writing style"), "{agent}");
         let _ = fs::remove_dir_all(&root);
     }
 }

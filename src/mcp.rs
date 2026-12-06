@@ -276,7 +276,7 @@ trait Transport: Send {
 }
 
 fn http_client() -> Result<reqwest::blocking::Client> {
-    reqwest::blocking::Client::builder()
+    crate::net::blocking_builder()
         .connect_timeout(Duration::from_secs(10))
         .build()
         .context("creating the MCP HTTP client")

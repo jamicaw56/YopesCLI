@@ -23,7 +23,7 @@ directories = "6.0"
 futures-util = "0.3"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 ratatui = { version = "0.30", features = ["crossterm_0_29"] }
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "stream", "native-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "http2", "json", "stream", "native-tls"] }
 resvg = { version = "0.50", default-features = false }
 rodio = { version = "0.21", default-features = false, features = ["playback", "symphonia-all"] }
 semver = "1.0.28"

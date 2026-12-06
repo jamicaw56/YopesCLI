@@ -63,6 +63,7 @@ pub(super) fn draw_connect(
         width,
         height,
     );
+    shadow(frame, popup);
     frame.render_widget(Clear, popup);
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
@@ -81,7 +82,7 @@ pub(super) fn draw_connect(
             format!(" {} ", connect.stage.hint()),
             Style::default().fg(dim()),
         ))
-        .padding(Padding::new(1, 1, 0, 0));
+        .padding(Padding::new(2, 2, 0, 0));
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
     connect.popup_inner.set(inner);

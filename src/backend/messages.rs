@@ -76,6 +76,11 @@ pub(super) fn request_messages(
             }));
             continue;
         }
+        // Chat is plain conversation: a tool round from an earlier agent
+        // turn is agent state, not something a chat partner gets handed.
+        if prompt.chat() && message.role == Role::Tool {
+            continue;
+        }
         let is_valid_tool_call = message
             .tool_call_id
             .as_deref()
@@ -283,6 +288,10 @@ pub(super) fn anthropic_request_payload(
                 "role": "user",
                 "content": [{"type": "text", "text": format!("[provider error] {error}")}],
             }));
+            continue;
+        }
+        // Chat keeps no tool round: its output is agent state, not talk.
+        if prompt.chat() && message.role == Role::Tool {
             continue;
         }
         match message.role {
@@ -511,6 +520,10 @@ pub(super) fn gemini_request_payload(
                 "role": "user",
                 "parts": [{"text": format!("[provider error] {error}")}],
             }));
+            continue;
+        }
+        // Chat keeps no tool round: its output is agent state, not talk.
+        if prompt.chat() && message.role == Role::Tool {
             continue;
         }
         match message.role {
@@ -804,7 +817,7 @@ pub(super) fn interactions_request_payload(
 
 #[cfg(test)]
 mod tests {
-    use super::request_messages;
+    use super::{anthropic_request_payload, gemini_request_payload, request_messages};
     use crate::backend::ImageStyle;
     use crate::session::{Message, Role, ToolCall};
     use crate::tools::Prompt;
@@ -901,7 +914,7 @@ mod tests {
     }
 
     /// Chat mode sends a conversational system prompt: no tool text, no
-    /// skills listing, and tool history turned back into prose.
+    /// skills listing, and no tool round from an earlier agent turn.
     #[test]
     fn a_chat_request_carries_no_tool_context() {
         let mut assistant = Message::new(Role::Assistant, "");
@@ -928,13 +941,26 @@ mod tests {
         assert!(system.contains("chat companion"), "{system}");
         assert!(!system.contains("run_command"), "{system}");
         assert!(!system.contains("The user installed skills"), "{system}");
-        // The tool round is still in history, but as plain user text.
+        // Neither the call nor its result reaches a chat turn.
         assert!(chat.iter().all(|entry| entry.get("tool_calls").is_none()));
-        assert!(chat.iter().any(|entry| {
-            entry["content"]
-                .as_str()
-                .is_some_and(|content| content.contains("Tool result"))
+        assert!(
+            !chat.iter().any(|entry| {
+                entry["content"]
+                    .as_str()
+                    .is_some_and(|content| content.contains("Tool result"))
+            }),
+            "{chat:?}"
+        );
+        // Anthropic and Gemini shapes drop it too.
+        let (_, anthropic) =
+            anthropic_request_payload(&messages, Prompt::Chat, None, None, Path::new(".")).unwrap();
+        assert!(!anthropic.iter().any(|entry| {
+            let text = entry["content"].to_string();
+            text.contains("Command output") || text.contains("tool_use")
         }));
+        let (_, gemini) =
+            gemini_request_payload(&messages, Prompt::Chat, None, None, Path::new(".")).unwrap();
+        assert_eq!(gemini.len(), 1, "only the user turn survives: {gemini:?}");
     }
 
     #[test]

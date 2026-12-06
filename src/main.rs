@@ -14,6 +14,7 @@ mod mcp;
 mod model_api;
 mod models;
 mod music;
+mod net;
 mod notify;
 mod perf;
 mod session;
@@ -94,6 +95,20 @@ async fn run() -> Result<()> {
     let config = Config::from_cli(cli)?;
     // The theme is global state read by every draw call, so set it first.
     crate::theme::set(&config.theme);
+    // Colors customized in `/settings` ride on top of whichever palette is
+    // active, so they load after the name does.
+    crate::theme::load_custom(&config::load_custom_theme(&config.config_path));
+    // One place for proxy, extra roots, HTTP version and extra headers: every
+    // client built after this honors them.
+    crate::net::configure(
+        config.http2,
+        config.proxy.clone(),
+        config.ca_bundle.clone(),
+        &config.headers,
+    );
+    if let Some(warning) = crate::net::warning() {
+        eprintln!("yopes: {warning}");
+    }
     // Weather is opt-in: it polls only with a saved place and theme `auto`.
     crate::weather::follow(
         config::load_weather(&config.config_path).as_ref(),

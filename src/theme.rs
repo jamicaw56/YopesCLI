@@ -236,6 +236,143 @@ pub const THEMES: [(&str, Theme); 13] = [
 static INDEX: AtomicUsize = AtomicUsize::new(0);
 /// On while the palette follows the local clock instead of a static one.
 static AUTO: AtomicBool = AtomicBool::new(false);
+/// The roles the customize screen can repaint, in the order it lists them.
+pub const CUSTOM_ROLES: [&str; 10] = [
+    "accent", "accent2", "text", "muted", "dim", "code", "added", "removed", "warning", "error",
+];
+/// Per-role overrides saved by `/settings` → Customize: `0` is "no override",
+/// anything else is `0x01RRGGBB`. One atomic per role keeps `current()`
+/// lock-free, the same way the palette index does.
+static CUSTOM: [AtomicU32; 10] = [const { AtomicU32::new(0) }; 10];
+
+/// Index of a role in `CUSTOM_ROLES`.
+pub fn role_index(role: &str) -> Option<usize> {
+    CUSTOM_ROLES
+        .iter()
+        .position(|known| known.eq_ignore_ascii_case(role))
+}
+
+/// One role of a palette by its index in `CUSTOM_ROLES`.
+pub fn role(theme: &Theme, index: usize) -> Color {
+    match index {
+        0 => theme.accent,
+        1 => theme.accent2,
+        2 => theme.text,
+        3 => theme.muted,
+        4 => theme.dim,
+        5 => theme.code,
+        6 => theme.added,
+        7 => theme.removed,
+        8 => theme.warning,
+        _ => theme.error,
+    }
+}
+
+/// The color a role is currently painted with, including any override.
+pub fn role_color(name: &str) -> Color {
+    role_index(name).map_or(Color::Reset, |index| role(&current(), index))
+}
+
+/// The override painted over `role`, if the user set one.
+pub fn custom(role: &str) -> Option<Color> {
+    let packed = CUSTOM[role_index(role)?].load(Ordering::Relaxed);
+    (packed != 0).then(|| Color::Rgb((packed >> 16) as u8, (packed >> 8) as u8, packed as u8))
+}
+
+/// Paint `role` with `color` for every read of `current()` from now on.
+pub fn set_custom(role: &str, color: Color) {
+    let (Some(slot), Color::Rgb(r, g, b)) = (role_index(role), color) else {
+        return;
+    };
+    let packed = 1 << 24 | u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b);
+    CUSTOM[slot].store(packed, Ordering::Relaxed);
+}
+
+/// Drop the override on `role`, so the palette's own color comes back.
+pub fn clear_custom(role: &str) {
+    if let Some(slot) = role_index(role) {
+        CUSTOM[slot].store(0, Ordering::Relaxed);
+    }
+}
+
+/// Every override, for the config file.
+pub fn custom_map() -> std::collections::BTreeMap<String, [u8; 3]> {
+    let mut map = std::collections::BTreeMap::new();
+    for role in CUSTOM_ROLES {
+        if let Some(Color::Rgb(r, g, b)) = custom(role) {
+            map.insert(role.to_owned(), [r, g, b]);
+        }
+    }
+    map
+}
+
+/// Replace every override with the saved ones: startup, and after a theme
+/// switch, so a saved customization follows the user across runs.
+pub fn load_custom(map: &std::collections::BTreeMap<String, [u8; 3]>) {
+    for role in CUSTOM_ROLES {
+        clear_custom(role);
+    }
+    for (role, [r, g, b]) in map {
+        set_custom(role, Color::Rgb(*r, *g, *b));
+    }
+}
+
+/// A role's editable color: a palette that leaves `text` to the terminal has
+/// no channels to nudge, so the screen starts it from a neutral ink.
+pub fn editable(color: Color) -> Color {
+    match color {
+        Color::Rgb(..) => color,
+        _ => Color::Rgb(224, 224, 232),
+    }
+}
+
+/// `color` walked round the hue wheel by `degrees` and lifted by `light`
+/// (−1..=1): what the customize screen's arrows do. A color the terminal
+/// names instead of defining is returned untouched.
+pub fn adjust(color: Color, degrees: f32, light: f32) -> Color {
+    let Color::Rgb(r, g, b) = color else {
+        return color;
+    };
+    let (red, green, blue) = (
+        f32::from(r) / 255.0,
+        f32::from(g) / 255.0,
+        f32::from(b) / 255.0,
+    );
+    let max = red.max(green).max(blue);
+    let min = red.min(green).min(blue);
+    let lightness = (max + min) / 2.0;
+    let delta = max - min;
+    let hue = if delta == 0.0 {
+        0.0
+    } else if max == red {
+        60.0 * (((green - blue) / delta) % 6.0)
+    } else if max == green {
+        60.0 * ((blue - red) / delta + 2.0)
+    } else {
+        60.0 * ((red - green) / delta + 4.0)
+    };
+    let saturation = if delta == 0.0 {
+        0.0
+    } else {
+        delta / (1.0 - (2.0 * lightness - 1.0).abs())
+    };
+    let hue = (hue + degrees).rem_euclid(360.0);
+    let lightness = (lightness + light).clamp(0.05, 0.95);
+    let chroma = (1.0 - (2.0 * lightness - 1.0).abs()) * saturation;
+    let second = chroma * (1.0 - ((hue / 60.0) % 2.0 - 1.0).abs());
+    let (r1, g1, b1) = match hue as u32 / 60 {
+        0 => (chroma, second, 0.0),
+        1 => (second, chroma, 0.0),
+        2 => (0.0, chroma, second),
+        3 => (0.0, second, chroma),
+        4 => (second, 0.0, chroma),
+        _ => (chroma, 0.0, second),
+    };
+    let lift = lightness - chroma / 2.0;
+    let byte = |channel: f32| ((channel + lift) * 255.0).round().clamp(0.0, 255.0) as u8;
+    Color::Rgb(byte(r1), byte(g1), byte(b1))
+}
+
 /// The minute `auto` last asked for a repaint, so a session left alone still
 /// redraws when the clock moves instead of waiting for a keypress.
 static AUTO_SEEN: AtomicU32 = AtomicU32::new(u32::MAX);
@@ -267,11 +404,33 @@ pub fn set(name: &str) -> bool {
 /// draw call stays lock-free while the backdrop drifts through the day; a
 /// static theme costs one atomic load and a copy.
 pub fn current() -> Theme {
-    if AUTO.load(Ordering::Relaxed) {
+    let mut theme = if AUTO.load(Ordering::Relaxed) {
         auto_at(local_hour(), weather::current())
     } else {
         THEMES[INDEX.load(Ordering::Relaxed)].1
+    };
+    // The customize screen's overrides land on top of whichever palette is
+    // active, `auto` included: a saved accent survives the clock.
+    for (slot, stored) in CUSTOM.iter().enumerate() {
+        let packed = stored.load(Ordering::Relaxed);
+        if packed == 0 {
+            continue;
+        }
+        let color = Color::Rgb((packed >> 16) as u8, (packed >> 8) as u8, packed as u8);
+        match slot {
+            0 => theme.accent = color,
+            1 => theme.accent2 = color,
+            2 => theme.text = color,
+            3 => theme.muted = color,
+            4 => theme.dim = color,
+            5 => theme.code = color,
+            6 => theme.added = color,
+            7 => theme.removed = color,
+            8 => theme.warning = color,
+            _ => theme.error = color,
+        }
     }
+    theme
 }
 
 /// Name of the active theme.
@@ -695,6 +854,36 @@ mod tests {
         assert!(sun(7.0).x < sun(12.0).x && sun(12.0).x < sun(17.0).x);
         assert!(sun(12.0).y < sun(7.0).y, "the sun climbs toward noon");
         assert!(sun(12.0).strength > sun(6.5).strength);
+    }
+
+    /// Overrides ride on top of the palette, `adjust` moves a color round the
+    /// wheel instead of guessing channels, and the map round-trips.
+    #[test]
+    fn the_customize_overrides_paint_over_the_palette() {
+        assert!(set("dark"));
+        load_custom(&std::collections::BTreeMap::new());
+        let before = current().accent;
+        set_custom("accent", Color::Rgb(1, 2, 3));
+        assert_eq!(current().accent, Color::Rgb(1, 2, 3));
+        assert_eq!(custom_map().get("accent"), Some(&[1, 2, 3]));
+        assert_eq!(role_color("accent"), Color::Rgb(1, 2, 3));
+        // The other roles keep the palette's own color.
+        assert_eq!(
+            current().accent2,
+            THEMES[INDEX.load(Ordering::Relaxed)].1.accent2
+        );
+        clear_custom("accent");
+        assert_eq!(current().accent, before);
+        // A hue turn keeps the color a color, and a lightness lift makes it
+        // brighter: neither returns the input untouched.
+        let turned = adjust(Color::Rgb(200, 60, 60), 60.0, 0.0);
+        let lifted = adjust(Color::Rgb(200, 60, 60), 0.0, 0.2);
+        assert!(matches!(turned, Color::Rgb(..)));
+        assert_ne!(turned, Color::Rgb(200, 60, 60));
+        assert_ne!(lifted, Color::Rgb(200, 60, 60));
+        // The terminal's own ink has no channels to turn: it stays as it is.
+        assert_eq!(adjust(Color::Reset, 30.0, 0.1), Color::Reset);
+        load_custom(&std::collections::BTreeMap::new());
     }
 
     #[test]

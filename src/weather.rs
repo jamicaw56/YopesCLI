@@ -180,7 +180,7 @@ pub fn fetching() -> bool {
 }
 
 fn client() -> Result<reqwest::blocking::Client> {
-    reqwest::blocking::Client::builder()
+    crate::net::blocking_builder()
         .timeout(Duration::from_secs(8))
         .user_agent(concat!("yopes/", env!("CARGO_PKG_VERSION")))
         .build()

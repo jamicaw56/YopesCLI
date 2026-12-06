@@ -56,6 +56,7 @@ fn tool_message(id: &str, name: &str, content: &str) -> (Message, Message) {
         role: Role::Tool,
         content: content.to_owned(),
         reasoning: String::new(),
+        reasoning_ms: None,
         tool_calls: None,
         tool_call_id: Some(id.to_owned()),
         usage: None,
@@ -389,6 +390,61 @@ fn mockup_n_narrow() {
     });
     let body = capture(&mut app, 58, 18);
     write("17-narrow", &body);
+}
+
+/// A conversation with the thinking it took: the raw lines while it streams,
+/// then one line naming the duration.
+#[test]
+fn mockup_q_thought_duration() {
+    if !enabled() {
+        return;
+    }
+    let mut app = crate::app::test_app();
+    app.session.messages.push(Message::new(
+        Role::User,
+        "why is the retry countdown stuck?",
+    ));
+    let mut reply = Message::new(
+        Role::Assistant,
+        "The footer counted the wait from its own copy of the delay, so the number never moved.",
+    );
+    reply.reasoning =
+        "The footer shows a countdown, so it must read the retry notice.\nLet me check what it owns."
+            .to_owned();
+    reply.reasoning_ms = Some(20_400);
+    app.session.messages.push(reply);
+    let body = capture(&mut app, 96, 18);
+    write("20-thought-duration", &body);
+}
+
+/// The settings popup with the network rows: HTTP/2, proxy, custom CA and
+/// extra headers under the chat endpoint.
+#[test]
+fn mockup_r_network_settings() {
+    if !enabled() {
+        return;
+    }
+    let mut app = crate::app::test_app();
+    app.command("/settings");
+    app.settings_index = 11;
+    let body = capture(&mut app, 96, 32);
+    write("21-network-settings", &body);
+}
+
+/// The color editor `/settings` → Customize opens, with two roles edited.
+#[test]
+fn mockup_p_customize() {
+    if !enabled() {
+        return;
+    }
+    let mut app = crate::app::test_app();
+    app.open_customize();
+    crate::theme::set_custom("accent", ratatui::style::Color::Rgb(247, 160, 114));
+    crate::theme::set_custom("accent2", ratatui::style::Color::Rgb(140, 220, 200));
+    app.customize_index = 1;
+    let body = capture(&mut app, 100, 30);
+    write("19-customize", &body);
+    crate::theme::load_custom(&std::collections::BTreeMap::new());
 }
 
 /// The command palette docked above the prompt, and the progress panel with

@@ -263,6 +263,9 @@ mod tests {
             .or_else(|| super::section_for("Unreleased"))
             .expect("a section to show");
         assert!(!section.groups.is_empty());
-        assert!(section.count(Kind::Added) + section.count(Kind::Changed) > 0);
+        // A release can ship only fixes: what matters is that its notes parse
+        // into items a reader can see, not which headings they use.
+        let items: usize = section.groups.iter().map(|group| group.items.len()).sum();
+        assert!(items > 0, "the shipped changelog section has no items");
     }
 }

@@ -35,7 +35,7 @@ pub(super) fn web_search(arguments: &str, api_key: Option<&str>) -> Result<Strin
 
 /// Tavily, when the user configured a key.
 fn tavily_search(query: &str, max_results: usize, api_key: &str) -> Result<String> {
-    let client = reqwest::blocking::Client::builder()
+    let client = crate::net::blocking_builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30))
         .build()
@@ -88,7 +88,7 @@ fn tavily_search(query: &str, max_results: usize, api_key: &str) -> Result<Strin
 /// DuckDuckGo's HTML endpoint: no key, no quota. It answers with ordinary
 /// markup rather than JSON, so the results are read out of the page.
 fn duckduckgo_search(query: &str, max_results: usize) -> Result<String> {
-    let client = reqwest::blocking::Client::builder()
+    let client = crate::net::blocking_builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30))
         // DuckDuckGo serves its no-JavaScript page to a browser agent only.
@@ -329,7 +329,7 @@ pub(super) fn web_fetch(arguments: &str) -> Result<String> {
     if is_blocked_destination(&parsed_url) {
         bail!("access to local or private network addresses is blocked");
     }
-    let client = reqwest::blocking::Client::builder()
+    let client = crate::net::blocking_builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(60))
         .redirect(reqwest::redirect::Policy::custom(|attempt| {

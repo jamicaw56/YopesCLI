@@ -651,6 +651,7 @@ mod tests {
                 prompt_tokens: 0,
                 usage: None,
                 tool_progress: None,
+                reasoning_start: None,
                 ttft_ms: None,
                 recovered: false,
                 compacting: None,

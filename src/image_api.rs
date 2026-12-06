@@ -69,11 +69,10 @@ pub async fn generate(
     model: &str,
     prompt: &str,
 ) -> Result<Vec<u8>> {
-    let client = reqwest::Client::builder()
+    let client = crate::net::builder()
         .connect_timeout(Duration::from_secs(10))
         // Image models are slow: a minute is a normal wait, not a hang.
         .timeout(Duration::from_secs(180))
-        .user_agent(concat!("yopes/", env!("CARGO_PKG_VERSION")))
         .build()
         .context("creating the image client")?;
     let body = serde_json::json!({
