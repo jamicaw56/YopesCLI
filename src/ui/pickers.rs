@@ -195,8 +195,16 @@ pub(super) fn draw_session_picker(frame: &mut Frame, app: &App, picker: &ListPic
             Style::default().fg(accent()).add_modifier(Modifier::BOLD),
         ))
         .title_bottom(Line::styled(
-            " ↑↓ move · enter load · type to filter · Alt+H/esc close ",
-            Style::default().fg(dim()),
+            if picker.delete_confirm.is_some() {
+                " delete it? y/enter delete · n/esc cancel ".to_owned()
+            } else {
+                " ↑↓ move · enter load · del delete · type to filter · Alt+H/esc close ".to_owned()
+            },
+            if picker.delete_confirm.is_some() {
+                Style::default().fg(removed()).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(dim())
+            },
         ));
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
@@ -226,7 +234,12 @@ pub(super) fn draw_session_picker(frame: &mut Frame, app: &App, picker: &ListPic
         let index = start + offset;
         let row = Rect::new(inner.x, inner.y + offset as u16, inner.width, 1);
         let chosen = index == selected;
-        let marker = if chosen { "› " } else { "  " };
+        let doomed = picker.delete_confirm.as_ref() == Some(&entry.path);
+        let marker = match (doomed, chosen) {
+            (true, _) => "✗ ",
+            (false, true) => "› ",
+            (false, false) => "  ",
+        };
         let current = active.as_ref() == Some(&entry.path);
         let right = if current {
             format!("{} · now", age_label(entry.modified))
@@ -244,7 +257,9 @@ pub(super) fn draw_session_picker(frame: &mut Frame, app: &App, picker: &ListPic
         };
         let snippet_width = left_width.saturating_sub(title_width).saturating_sub(1);
         let title = entry.title.clone();
-        let title_style = if chosen {
+        let title_style = if doomed {
+            Style::default().fg(removed()).add_modifier(Modifier::BOLD)
+        } else if chosen {
             selection(accent(), app.spinner)
         } else {
             Style::default().fg(text())

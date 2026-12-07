@@ -362,31 +362,6 @@ pub(super) fn spans_width(spans: &[Span<'_>]) -> usize {
         .sum()
 }
 
-/// Cut a styled run to `width` display columns, ending it with an ellipsis
-/// when something was dropped. A status line that shares its row with the
-/// load numbers must stop cleanly instead of bleeding into them.
-pub(super) fn clip_spans(spans: &[Span<'static>], width: u16) -> Vec<Span<'static>> {
-    let limit = usize::from(width);
-    let mut out: Vec<Span<'static>> = Vec::new();
-    let mut used = 0usize;
-    for span in spans {
-        let span_width = UnicodeWidthStr::width(span.content.as_ref());
-        if used + span_width <= limit {
-            used += span_width;
-            out.push(span.clone());
-            continue;
-        }
-        let room = limit.saturating_sub(used);
-        if room >= 2 {
-            out.push(Span::styled(truncate(&span.content, room), span.style));
-        } else if room == 1 {
-            out.push(Span::styled("…", Style::default().fg(dim())));
-        }
-        break;
-    }
-    out
-}
-
 /// Rows of command text shown in the approval prompt before it stops.
 const MAX_APPROVAL_LINES: usize = 4;
 /// Tool output rows shown before the rest is collapsed.
@@ -635,7 +610,13 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         constraints.push(Constraint::Length(progress_height));
     }
     constraints.push(Constraint::Length(composer_height));
-    constraints.push(Constraint::Length(1));
+    // The status row grows to keep a long notice readable: wrapped over up to
+    // four rows instead of cut off at the frame's edge.
+    constraints.push(Constraint::Length(footer_height(
+        app,
+        area.width,
+        area.height,
+    )));
 
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -1219,19 +1200,48 @@ mod tests {
         assert_eq!(bands.last().copied(), Some(0), "the edge is not the canvas");
     }
 
-    /// A status line cut to its column ends with an ellipsis, never mid-word
-    /// against the numbers that follow it.
+    /// A long error in a narrow terminal wraps over the status row's extra
+    /// rows instead of being cut off: what the footer says must be readable.
     #[test]
-    fn a_clipped_status_line_ends_with_an_ellipsis() {
-        use ratatui::text::Span;
+    fn a_long_notice_wraps_instead_of_being_cut_off() {
+        use ratatui::{Terminal, backend::TestBackend};
 
-        let spans = vec![Span::raw("abcdefghij"), Span::raw("klmno")];
-        let clipped = super::clip_spans(&spans, 8);
-        let text: String = clipped.iter().map(|span| span.content.as_ref()).collect();
-        assert_eq!(text, "abcdefg…");
-        // A line that fits is untouched.
-        let whole = super::clip_spans(&spans, 20);
-        assert_eq!(whole.len(), 2);
+        let mut app = crate::app::test_app();
+        app.error(
+            "Could not reach the provider: the connection timed out while waiting for the \
+             first byte of the reply",
+        );
+        assert_eq!(
+            super::footer_height(&mut app, 120, 20),
+            1,
+            "a wide terminal keeps the one row"
+        );
+        let narrow = super::footer_height(&mut app, 46, 20);
+        assert!(narrow > 1, "a narrow terminal grows the row: {narrow}");
+
+        let width = 46u16;
+        let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
+        terminal.draw(|frame| super::draw(frame, &mut app)).unwrap();
+        let rows: Vec<String> = (0..20u16)
+            .map(|row| {
+                (0..width)
+                    .map(|column| {
+                        terminal.backend().buffer()[(column, row)]
+                            .symbol()
+                            .to_string()
+                    })
+                    .collect::<String>()
+            })
+            .collect();
+        let painted: String = rows
+            .join("\n")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            painted.contains("waiting for the first byte of the reply"),
+            "the end of the error is on screen: {painted}"
+        );
     }
 
     #[test]

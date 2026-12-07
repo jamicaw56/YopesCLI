@@ -137,6 +137,14 @@ impl App {
         self.hidden_below = 0;
     }
 
+    /// Whether the reply in flight is still thinking: reasoning has arrived and
+    /// no answer token has, so its CoT is what the stream is producing.
+    pub(crate) fn streaming_reasoning(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|active| active.compacting.is_none() && active.reasoning_start.is_some())
+    }
+
     pub(crate) fn submit(&mut self) -> Action {
         let steering = self.is_streaming();
         // A pending approval still owns the keyboard; a running tool does not.
@@ -285,6 +293,19 @@ impl App {
             } else {
                 "Queued — it sends when the running agents finish."
             });
+            return Action::None;
+        }
+        // A reply still thinking is not interrupted: cutting the stream mid-reasoning
+        // throws away the thinking the answer was being built on, so the steer waits
+        // for the model to finish and starts the next turn with it.
+        if steering && self.streaming_reasoning() {
+            let images = std::mem::take(&mut self.attachments);
+            self.queued_message = match self.queued_message.take() {
+                Some(existing) => Some(format!("{existing}\n\n{value}")),
+                None => Some(value),
+            };
+            self.queued_images.extend(images);
+            self.info("Queued — it sends when the model finishes thinking.");
             return Action::None;
         }
         if steering {
@@ -2079,6 +2100,60 @@ pub(crate) mod tests {
                 .as_ref()
                 .is_some_and(|notice| notice.message.contains("running tools")),
             "the user is told the steer waits for the tools"
+        );
+    }
+
+    /// A steer typed while the model is still thinking waits instead of
+    /// cutting the reply: the thinking it was in the middle of survives, and
+    /// the message starts the next turn once the answer is complete.
+    #[test]
+    fn a_steer_while_the_model_thinks_waits_for_the_reply() {
+        let mut app = test_app();
+        app.active = Some(ActiveRequest {
+            id: 9,
+            started: Instant::now(),
+            prompt_tokens: 10,
+            usage: None,
+            tool_progress: None,
+            reasoning_start: Some(Instant::now()),
+            ttft_ms: None,
+            recovered: false,
+            compacting: None,
+        });
+        app.session
+            .messages
+            .push(Message::new(Role::User, "explain the scheduler"));
+        let mut thinking = Message::new(Role::Assistant, "");
+        thinking.reasoning = "weighing two designs".to_owned();
+        app.session.messages.push(thinking);
+        assert!(app.streaming_reasoning());
+
+        app.input.set("also mention the timer wheel");
+        assert!(
+            matches!(app.submit(), Action::None),
+            "the reply keeps running"
+        );
+        assert!(app.is_streaming(), "the request was not interrupted");
+        assert_eq!(
+            app.queued_message.as_deref(),
+            Some("also mention the timer wheel")
+        );
+        assert!(
+            app.notice
+                .as_ref()
+                .is_some_and(|notice| notice.message.contains("finishes thinking")),
+            "the user is told the steer waits for the thinking"
+        );
+
+        // Once the reply is done the queued steer starts the next turn.
+        let action = app.on_stream_event(StreamEvent::Done { request_id: 9 });
+        assert!(matches!(action, Action::Start { .. }), "the steer is sent");
+        assert!(app.queued_message.is_none(), "the queue is drained");
+        assert!(
+            app.session.messages.iter().any(
+                |message| message.role == Role::User && message.content.contains("timer wheel")
+            ),
+            "the steer reached the conversation"
         );
     }
 

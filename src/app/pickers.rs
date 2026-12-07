@@ -450,6 +450,10 @@ impl App {
         let Some((path, modified)) = self.session_load_queue.pop_front() else {
             return;
         };
+        // A file deleted while the list is still loading never shows up.
+        if !path.exists() {
+            return;
+        }
         let entry = session_entry_with_modified(path, modified);
         let is_current = self.session_path.as_ref() == Some(&entry.path);
         self.session_entries.push(entry);
@@ -484,18 +488,43 @@ impl App {
         self.session_matches().len()
     }
 
+    /// The row the session browser has selected: the one Delete acts on.
+    fn selected_session_path(&self, picker: &ListPicker) -> Option<PathBuf> {
+        let matches = session_matching(&self.session_entries, &picker.filter);
+        matches
+            .get(picker.selected.min(matches.len().saturating_sub(1)))
+            .map(|entry| entry.path.clone())
+    }
+
     pub(crate) fn handle_session_picker_key(&mut self, key: KeyEvent) -> Action {
+        // Editing a clone and writing it back keeps the borrow rules simple:
+        // helper methods borrow the whole App, not single fields.
+        let Some(mut picker) = self.session_picker.clone() else {
+            return Action::None;
+        };
+        // A pending delete owns the keyboard until it is answered, so the next
+        // keystroke can never remove a file by accident.
+        if let Some(path) = picker.delete_confirm.clone() {
+            match key.code {
+                KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
+                    picker.delete_confirm = None;
+                    self.session_picker = Some(picker);
+                    self.delete_session(path);
+                }
+                KeyCode::Char('n' | 'N') | KeyCode::Esc => {
+                    picker.delete_confirm = None;
+                    self.session_picker = Some(picker);
+                }
+                _ => {}
+            }
+            return Action::None;
+        }
         if key.code == KeyCode::Esc {
             self.session_picker = None;
             self.session_load_queue.clear();
             self.session_load_total = 0;
             return Action::None;
         }
-        // Editing a clone and writing it back keeps the borrow rules simple:
-        // helper methods borrow the whole App, not single fields.
-        let Some(mut picker) = self.session_picker.clone() else {
-            return Action::None;
-        };
         match key.code {
             KeyCode::Up => picker.selected = picker.selected.saturating_sub(1),
             KeyCode::Down => {
@@ -505,6 +534,16 @@ impl App {
             KeyCode::Backspace => {
                 picker.filter.pop();
                 picker.selected = 0;
+            }
+            // Delete asks first; Ctrl+D does the same for keyboards whose
+            // delete key sends a backspace.
+            KeyCode::Delete => {
+                let target = self.selected_session_path(&picker);
+                picker.delete_confirm = target;
+            }
+            KeyCode::Char('d' | 'D') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                let target = self.selected_session_path(&picker);
+                picker.delete_confirm = target;
             }
             KeyCode::Char(character)
                 if !key
@@ -531,6 +570,65 @@ impl App {
         }
         self.session_picker = Some(picker);
         Action::None
+    }
+
+    /// Remove a saved session from disk and from the `/session` browser.
+    ///
+    /// Deleting the session that is open moves to a fresh one first: the file
+    /// being removed is the one it saves to, so a later save would recreate
+    /// it.
+    pub(crate) fn delete_session(&mut self, path: PathBuf) {
+        if self.is_busy() {
+            self.info("Finish the current turn before deleting a session.");
+            return;
+        }
+        let title = self
+            .session_entries
+            .iter()
+            .find(|entry| entry.path == path)
+            .map(|entry| entry.title.clone())
+            .unwrap_or_else(|| {
+                path.file_stem()
+                    .map(|stem| stem.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "session".to_owned())
+            });
+        let current = self.session_path.as_ref() == Some(&path);
+        if current {
+            self.new_session();
+            match self.session_path.clone() {
+                // No sessions directory: the conversation is kept, in memory only.
+                Some(fresh) if fresh == path => self.session_path = None,
+                Some(fresh) => {
+                    // Write the new file and wait for it, so a save still
+                    // queued for the deleted path is dropped before returning.
+                    self.session_saver
+                        .save_and_wait(fresh, self.session.clone());
+                }
+                None => {}
+            }
+        }
+        // A file that is already gone still leaves the list, so the row never
+        // points at nothing.
+        let removed = match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        };
+        match removed {
+            Ok(()) => {
+                self.session_entries.retain(|entry| entry.path != path);
+                if let Some(picker) = self.session_picker.as_mut() {
+                    let count = session_matching(&self.session_entries, &picker.filter).len();
+                    picker.selected = picker.selected.min(count.saturating_sub(1));
+                }
+                self.info(if current {
+                    format!("Deleted “{title}” · started a new session")
+                } else {
+                    format!("Deleted “{title}”")
+                });
+            }
+            Err(error) => self.error(format!("Could not delete “{title}”: {error}")),
+        }
     }
 
     /// Swap in the saved session at `path`; future saves go there too.
@@ -889,6 +987,9 @@ pub struct ListPicker {
     pub filter: String,
     pub selected: usize,
     pub provider_filter: Option<String>,
+    /// `/session` browser only: the row waiting for a `y` before its file is
+    /// removed. Every other picker leaves this `None`.
+    pub delete_confirm: Option<PathBuf>,
 }
 
 /// One row of the `/models` popup: a model on any connected provider.
@@ -1108,6 +1209,7 @@ pub(crate) fn session_matching<'a>(
 #[cfg(test)]
 mod tests {
     use super::{ListPicker, ModelChoice, ModelRow, model_matching};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     #[test]
     fn model_matching_filters_on_name_id_and_provider() {
@@ -1367,6 +1469,7 @@ mod tests {
             filter: String::new(),
             selected: 1,
             provider_filter: None,
+            ..ListPicker::default()
         });
         match app.handle_model_picker_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL))
         {
@@ -1376,5 +1479,179 @@ mod tests {
             }
             _ => panic!("ctrl+r did not fetch the row's provider"),
         }
+    }
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    /// Delete in the session browser only removes a file once the question is
+    /// answered with `y`; `esc` and `n` leave it alone.
+    #[test]
+    fn the_session_browser_deletes_a_saved_session_after_a_confirmation() {
+        let dir = crate::temp::unique_dir("yopes-session-delete");
+        let mut doomed = crate::session::Session::new();
+        doomed.title = "Old experiment".to_owned();
+        doomed.save(&dir.join("a.json")).unwrap();
+        let mut kept = crate::session::Session::new();
+        kept.title = "Keep me".to_owned();
+        kept.save(&dir.join("b.json")).unwrap();
+
+        let mut app = crate::app::turn::tests::test_app();
+        app.sessions_dir = Some(dir.clone());
+        app.session_path = Some(dir.join("b.json"));
+        app.command("/session list");
+        for _ in 0..3 {
+            app.tick();
+        }
+        assert_eq!(app.session_picker_count(), 2);
+        let selected = app
+            .session_matches()
+            .iter()
+            .position(|entry| entry.title == "Old experiment")
+            .expect("the doomed row");
+        app.session_picker.as_mut().unwrap().selected = selected;
+
+        // Delete asks, and Esc keeps the browser and the file.
+        app.handle_session_picker_key(key(KeyCode::Delete));
+        assert!(
+            app.session_picker
+                .as_ref()
+                .unwrap()
+                .delete_confirm
+                .is_some()
+        );
+        app.handle_session_picker_key(key(KeyCode::Esc));
+        assert!(app.session_picker.is_some(), "esc keeps the browser open");
+        assert!(dir.join("a.json").exists(), "nothing is removed yet");
+
+        // n cancels the same way.
+        app.handle_session_picker_key(key(KeyCode::Delete));
+        app.handle_session_picker_key(key(KeyCode::Char('n')));
+        assert!(dir.join("a.json").exists());
+        assert!(
+            app.session_picker
+                .as_ref()
+                .unwrap()
+                .delete_confirm
+                .is_none()
+        );
+
+        // y removes the file and its row, and leaves the browser open.
+        app.handle_session_picker_key(key(KeyCode::Delete));
+        app.handle_session_picker_key(key(KeyCode::Char('y')));
+        assert!(!dir.join("a.json").exists());
+        assert!(dir.join("b.json").exists(), "the other session stays");
+        assert_eq!(app.session_picker_count(), 1);
+        assert!(app.session_picker.is_some());
+
+        // Ctrl+D asks for the same confirmation.
+        let mut app_again = crate::app::turn::tests::test_app();
+        app_again.sessions_dir = Some(dir.clone());
+        app_again.session_path = Some(dir.join("c.json"));
+        app_again.command("/session list");
+        for _ in 0..2 {
+            app_again.tick();
+        }
+        app_again
+            .handle_session_picker_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+        assert!(
+            app_again
+                .session_picker
+                .as_ref()
+                .unwrap()
+                .delete_confirm
+                .is_some()
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The session browser marks the row Delete picked and says what `y`
+    /// does, so the removal is never a surprise.
+    #[test]
+    fn the_session_browser_shows_the_delete_confirmation() {
+        use crate::session::{Message, Role};
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let dir = crate::temp::unique_dir("yopes-session-delete-ui");
+        let path = dir.join("a.json");
+        let mut session = crate::session::Session::new();
+        session.title = "Old experiment".to_owned();
+        session.messages.push(Message::new(Role::User, "try it"));
+        session.save(&path).unwrap();
+
+        let mut app = crate::app::turn::tests::test_app();
+        app.sessions_dir = Some(dir.clone());
+        app.session_path = Some(path.clone());
+        app.command("/session list");
+        for _ in 0..2 {
+            app.tick();
+        }
+        app.session_picker.as_mut().unwrap().delete_confirm = Some(path.clone());
+
+        let width = 80u16;
+        let height = 24u16;
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        let painted: String = (0..height)
+            .map(|row| {
+                (0..width)
+                    .map(|column| {
+                        terminal.backend().buffer()[(column, row)]
+                            .symbol()
+                            .to_string()
+                    })
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            painted.contains("delete it? y/enter delete"),
+            "the question the answer belongs to: {painted}"
+        );
+        assert!(
+            painted.contains("✗ Old experiment"),
+            "the row about to go is marked: {painted}"
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Deleting the session that is open moves to a fresh file, and a save
+    /// still queued for the deleted path does not bring it back.
+    #[test]
+    fn deleting_the_open_session_never_recreates_its_file() {
+        use crate::session::{Message, Role};
+
+        let dir = crate::temp::unique_dir("yopes-session-delete-open");
+        let path = dir.join("open.json");
+        let mut open = crate::session::Session::new();
+        open.title = "Open one".to_owned();
+        open.messages.push(Message::new(Role::User, "hello"));
+        open.save(&path).unwrap();
+
+        let mut app = crate::app::turn::tests::test_app();
+        app.sessions_dir = Some(dir.clone());
+        app.session_path = Some(path.clone());
+        app.session = crate::session::Session::load(&path).unwrap();
+        // A snapshot for the open session is in flight when it is deleted.
+        app.save_session();
+        app.delete_session(path.clone());
+
+        assert!(!path.exists(), "the file is gone");
+        assert_ne!(app.session_path.as_ref(), Some(&path));
+        let fresh = app.session_path.clone().expect("a fresh session file");
+        assert!(fresh.exists(), "the fresh session is saved");
+        assert!(app.session.messages.is_empty(), "a new session started");
+
+        // Later saves land in the fresh file, never in the deleted one.
+        app.save_session();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!path.exists(), "the deleted file stays deleted");
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -530,6 +530,22 @@ fn token_label(spent: Option<(u64, u64)>) -> String {
     }
 }
 
+pub(super) fn footer_height(app: &mut App, width: u16, height: u16) -> u16 {
+    // The row is padded two columns on each side, and the right group keeps
+    // its own width: what is left is where the status text wraps.
+    let inner_width = width.saturating_sub(4);
+    let right = footer_right(app, inner_width).width;
+    let left_width = inner_width.saturating_sub(right.saturating_add(2)).max(1);
+    let live: String = footer_live(app, app.spinner)
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect();
+    let rows = wrapped_line_count(&live, left_width) as u16;
+    // Six rows at most: a long provider error reads in full, and the
+    // transcript keeps the rest of a short terminal.
+    rows.clamp(1, 6).min(height.saturating_sub(6).max(1))
+}
+
 pub(super) fn draw_footer(frame: &mut Frame, app: &mut App, area: Rect) {
     // One status row under the prompt band: the live turn on the left, the
     // mode, permission and load on the right. The old footer carried its own
@@ -539,6 +555,40 @@ pub(super) fn draw_footer(frame: &mut Frame, app: &mut App, area: Rect) {
         return;
     }
     app.tail_hint_area = None;
+    let right = footer_right(app, inner.width);
+    let columns = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Min(0),
+            Constraint::Length(2),
+            Constraint::Length(right.width),
+        ])
+        .split(inner);
+    if let Some((_, hint_width)) = &right.hint {
+        app.tail_hint_area = Some(Rect::new(columns[2].x, columns[2].y, *hint_width, 1));
+    }
+    frame.render_widget(Paragraph::new(Line::from(right.spans)), columns[2]);
+    // The live row wraps onto the rows above the prompt band: a long error is
+    // readable instead of being cut off at the frame's edge.
+    let step = app.spinner;
+    let live = footer_live(app, step);
+    frame.render_widget(
+        Paragraph::new(Text::from(vec![Line::from(live)])).wrap(Wrap { trim: false }),
+        columns[0],
+    );
+}
+
+/// The right side of the status row: mode, permission badge and the load
+/// numbers, fitted to the room they have. Pure, so the row's height can be
+/// measured before anything is drawn.
+struct FooterRight {
+    spans: Vec<Span<'static>>,
+    width: u16,
+    /// The scroll-back hint and the width it fills, for its click area.
+    hint: Option<(String, u16)>,
+}
+
+fn footer_right(app: &mut App, inner_width: u16) -> FooterRight {
     let context = app.context_tokens();
     let window = app
         .model_context_window()
@@ -569,7 +619,7 @@ pub(super) fn draw_footer(frame: &mut Frame, app: &mut App, area: Rect) {
     let hint = app
         .scrolled_back()
         .then(|| format!("↓ {} more · ctrl+end", app.hidden_below))
-        .filter(|hint| UnicodeWidthStr::width(hint.as_str()) as u16 + 12 < inner.width);
+        .filter(|hint| UnicodeWidthStr::width(hint.as_str()) as u16 + 12 < inner_width);
     let hint_width = hint
         .as_ref()
         .map(|hint| UnicodeWidthStr::width(hint.as_str()) as u16)
@@ -579,28 +629,20 @@ pub(super) fn draw_footer(frame: &mut Frame, app: &mut App, area: Rect) {
     // the context load, and the narrow-terminal squeeze takes the goal, then
     // the context load, in that order.
     let base = mode_w + gap + badge_w + hint_cost;
-    let keep_goal = goal_cost > 0 && base + goal_cost <= inner.width;
+    let keep_goal = goal_cost > 0 && base + goal_cost <= inner_width;
     let keep_tokens = tokens_cost > 0
-        && base + if keep_goal { goal_cost } else { 0 } + tokens_cost <= inner.width;
+        && base + if keep_goal { goal_cost } else { 0 } + tokens_cost <= inner_width;
     let keep_ctx = ctx_cost > 0
         && base
             + if keep_goal { goal_cost } else { 0 }
             + if keep_tokens { tokens_cost } else { 0 }
             + ctx_cost
-            <= inner.width;
-    let right_width = (base
+            <= inner_width;
+    let width = (base
         + if keep_goal { goal_cost } else { 0 }
         + if keep_tokens { tokens_cost } else { 0 }
         + if keep_ctx { ctx_cost } else { 0 })
-    .min(inner.width);
-    let columns = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Min(0),
-            Constraint::Length(2),
-            Constraint::Length(right_width),
-        ])
-        .split(inner);
+    .min(inner_width);
 
     let mut spans: Vec<Span<'static>> = vec![];
     if let Some(hint) = &hint {
@@ -608,7 +650,6 @@ pub(super) fn draw_footer(frame: &mut Frame, app: &mut App, area: Rect) {
             hint.clone(),
             Style::default().fg(accent2()).add_modifier(Modifier::BOLD),
         ));
-        app.tail_hint_area = Some(Rect::new(columns[2].x, columns[2].y, hint_width, 1));
         spans.push(Span::styled(" · ", Style::default().fg(dim())));
     }
     spans.extend([
@@ -633,12 +674,19 @@ pub(super) fn draw_footer(frame: &mut Frame, app: &mut App, area: Rect) {
         spans.push(Span::styled(" · ", Style::default().fg(dim())));
         spans.push(Span::styled(ctx, Style::default().fg(muted())));
     }
-    frame.render_widget(Paragraph::new(Line::from(spans)), columns[2]);
+    FooterRight {
+        spans,
+        width,
+        hint: hint.map(|hint| (hint, hint_width)),
+    }
+}
 
+/// The left side of the status row: what is happening now. Pure, so the row's
+/// height can be measured before it is drawn.
+fn footer_live(app: &App, step: usize) -> Vec<Span<'static>> {
     // The live row animates by light, not by a spinning glyph: the status
     // word is swept and the dot beside it breathes, so nothing on this row
     // reflows while a turn runs.
-    let step = app.spinner;
     let mut live: Vec<Span<'static>> = Vec::new();
     if app.approval.is_some() {
         live.push(Span::styled(
@@ -748,10 +796,9 @@ pub(super) fn draw_footer(frame: &mut Frame, app: &mut App, area: Rect) {
             live.push(Span::styled(part, Style::default().fg(color)));
         }
     }
-    // The live line stops with an ellipsis before the numbers on the right:
-    // a long provider reason cannot run into the context load.
-    let live = clip_spans(&live, columns[0].width);
-    frame.render_widget(Paragraph::new(Line::from(live)), columns[0]);
+    // The caller wraps this over the footer's rows: a long message reads in
+    // full instead of stopping at an ellipsis.
+    live
 }
 
 /// The color a swept status word peaks at: plain text where the theme has an

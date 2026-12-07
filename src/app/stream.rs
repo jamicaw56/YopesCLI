@@ -317,6 +317,11 @@ impl App {
                     crate::notify::done(self);
                     // The turn chain is over: the `Stop` hooks run now.
                     crate::hooks::after_turn(&self.working_dir);
+                    // A steer queued while the model was still thinking sends
+                    // now that the reply it waited for is complete.
+                    if self.flush_queued_message() {
+                        return self.begin_turn();
+                    }
                     return self.maybe_name_session();
                 }
                 self.save_session();

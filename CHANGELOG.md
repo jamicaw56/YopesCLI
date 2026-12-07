@@ -8,6 +8,9 @@ All notable changes to YopesCLI are recorded here. The format follows
 
 ### Fixed
 
+- A long error in a narrow terminal is readable: the status row wraps over as many rows as the text needs (six at most) instead of stopping at an ellipsis, and a short terminal keeps its transcript.
+- A message typed while the model is still thinking no longer cuts the reply mid-reasoning: it queues, says so, and starts the next turn once the answer is complete.
+
 - Chat mode injects no system prompt at all: the chat persona, the working directory, the "no tools wired up" notice and the `CHAT MODE` note are all gone, and no `system` entry is sent unless you set one yourself with `/set prompt`, so a chat turn is just your conversation on the wire.
 - A provider stream that stops sending bytes is abandoned after 60 seconds instead of 180 and resumed, so a hung connection becomes a retry instead of a spinner that never ends.
 - Chat mode is plain conversation again: the request carries no tool schema, no tool section in the system prompt, no AGENTS.md, no skills listing, and no tool round from earlier agent turns — neither the call nor its result — so the model answers like a chat partner instead of an agent whose tools went missing. The agent writing style no longer tags along either: a chat turn answers in prose, not in bullets and file paths.
@@ -30,6 +33,7 @@ All notable changes to YopesCLI are recorded here. The format follows
 
 ### Added
 
+- Delete a saved session from the `/session` browser: `del` (or `ctrl+d`) marks the row, `y`/`enter` removes the file, `n`/`esc` backs out. Deleting the session you are in starts a fresh one first, so the file you removed cannot come back from a queued save.
 - Custom slash commands: a `.yopes/commands/<name>.md` file (or `~/.yopes/commands/<name>.md`) becomes `/name`, and `$ARGUMENTS` in its body is replaced by the rest of the typed line. The command shows up in the `/` palette beside the builtins, so it is discoverable without reading the docs.
 - Custom tools: a `.yopes/tools/<name>.json` file (`name`, `description`, `parameters`, and a `command` template with `{{argument}}` placeholders) becomes a tool the model can call. The command runs through the same shell runner as `run_command`, the approval prompt shows the resolved line, plan mode blocks it like any other command, and its output returns as the tool result. `/tools` lists what loaded and names a file that did not, instead of dropping it silently.
 - `/set http2 on|off`, `/set proxy <url|off>`, `/set ca <path|off>` and `/set header <Name: Value>|Name off|off`: the network knobs every outbound client now shares. HTTP/2 is on by default and off forces HTTP/1.1 for a middlebox that breaks it; the proxy overrides `HTTPS_PROXY`, and with none saved the environment's own `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY` apply; `ca` loads an extra PEM root bundle for a gateway that re-signs TLS; `header` adds headers on provider requests only (an org id, a referer). All four are `/settings` rows too, and a change rebuilds the provider client at once instead of at the next run.
