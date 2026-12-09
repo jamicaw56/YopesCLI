@@ -407,11 +407,25 @@ impl App {
                     let _ =
                         config::update_endpoint_models(&self.config_path, &base_url, &saved_models);
                     self.model_choices = self.build_model_choices();
-                    self.info(format!(
-                        "Fetched {} models for {}.",
-                        count,
-                        self.backend.provider_label()
-                    ));
+                    // Name the endpoint that answered, not the active backend:
+                    // a refresh under the cursor belongs to that provider, and
+                    // saying otherwise makes it look like the top one fetched.
+                    let endpoint = base_url.trim_end_matches('/');
+                    let provider = self
+                        .custom_providers
+                        .iter()
+                        .find(|provider| provider.base_url.trim_end_matches('/') == endpoint)
+                        .map(|provider| provider.name.clone())
+                        .or_else(|| {
+                            config::load_connected_providers(&self.config_path)
+                                .into_iter()
+                                .find(|provider| {
+                                    provider.base_url.trim_end_matches('/') == endpoint
+                                })
+                                .map(|provider| provider.name)
+                        })
+                        .unwrap_or_else(|| base_url.clone());
+                    self.info(format!("Fetched {count} models for {provider}."));
                 }
             }
             return;

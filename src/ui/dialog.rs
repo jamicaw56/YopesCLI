@@ -71,7 +71,7 @@ pub(super) fn dialog_area(area: Rect, width: u16, height: u16, min_width: u16) -
 /// off the conversation instead of dissolving into it.
 pub(super) fn shadow(frame: &mut Frame, popup: Rect) {
     let area = frame.area();
-    let shade = blend(surface(10), Color::Rgb(0, 0, 0), 55);
+    let shade = blend(surface(12), Color::Rgb(0, 0, 0), 55);
     let buffer = frame.buffer_mut();
     let right = popup.x.saturating_add(popup.width);
     for row in popup.y.saturating_add(1)..popup.y.saturating_add(popup.height) {
@@ -107,8 +107,8 @@ pub(super) fn dialog(frame: &mut Frame, popup: Rect, title: &str, hints: &str) -
     frame.render_widget(Clear, popup);
     let block = Block::bordered()
         .border_type(crate::theme::border())
-        .border_style(Style::default().fg(accent()))
-        .style(Style::default().bg(surface(10)))
+        .border_style(Style::default().fg(lit(accent(), 18)))
+        .style(Style::default().bg(surface(12)))
         .title_top(Line::from(gradient(
             &format!(" {title} "),
             accent(),

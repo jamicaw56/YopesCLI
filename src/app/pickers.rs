@@ -274,6 +274,58 @@ impl App {
         }
     }
 
+    /// Fetch the model list of the endpoint a picker row belongs to.
+    ///
+    /// The endpoint is the identity: two providers can share a display name,
+    /// and matching by name alone would refresh whichever one was saved first.
+    pub(crate) fn trigger_fetch_models_for_choice(&mut self, choice: &ModelChoice) -> Action {
+        let endpoint = choice.base_url.trim_end_matches('/');
+        if let Some(custom) = self
+            .custom_providers
+            .iter()
+            .find(|provider| provider.base_url.trim_end_matches('/') == endpoint)
+        {
+            let url = custom
+                .models_url
+                .clone()
+                .unwrap_or_else(|| custom.protocol.models_url(&custom.base_url));
+            let token = custom.token.clone();
+            let auth = custom.auth;
+            let protocol = custom.protocol;
+            let base_url = custom.base_url.clone();
+            self.fetching_models = true;
+            return Action::FetchCustomModels {
+                url,
+                base_url: Some(base_url),
+                token,
+                auth,
+                protocol,
+            };
+        }
+        if let Some(connected) = config::load_connected_providers(&self.config_path)
+            .into_iter()
+            .find(|provider| provider.base_url.trim_end_matches('/') == endpoint)
+        {
+            let token = config::load_endpoint_secret(&self.config_path, &connected.base_url)
+                .and_then(|secret| secret.plaintext().map(str::to_owned));
+            let url = connected.protocol.models_url(&connected.base_url);
+            let protocol = connected.protocol;
+            let base_url = connected.base_url.clone();
+            self.fetching_models = true;
+            return Action::FetchCustomModels {
+                url,
+                base_url: Some(base_url),
+                token,
+                auth: AuthKind::Bearer,
+                protocol,
+            };
+        }
+        // A row with no persisted endpoint (an old in-memory entry): the
+        // provider name is the best key left.
+        let name = choice.provider.clone();
+        self.trigger_fetch_models_for_filter(Some(&name))
+    }
+
     pub(crate) fn handle_model_picker_key(&mut self, key: KeyEvent) -> Action {
         if key.code == KeyCode::Esc {
             self.model_picker = None;
@@ -293,11 +345,14 @@ impl App {
                 &picker.filter,
                 picker.provider_filter.as_deref(),
             );
-            let provider = matches
+            let fallback = picker.provider_filter.clone();
+            let choice = matches
                 .get(picker.selected.min(matches.len().saturating_sub(1)))
-                .map(|choice| choice.provider.clone())
-                .or_else(|| picker.provider_filter.clone());
-            return self.trigger_fetch_models_for_filter(provider.as_deref());
+                .map(|choice| (*choice).clone());
+            return match choice {
+                Some(choice) => self.trigger_fetch_models_for_choice(&choice),
+                None => self.trigger_fetch_models_for_filter(fallback.as_deref()),
+            };
         }
         let Some(picker) = self.model_picker.as_mut() else {
             return Action::None;
@@ -1478,6 +1533,107 @@ mod tests {
                 assert!(url.contains("alpha.test"), "fetched {url}");
             }
             _ => panic!("ctrl+r did not fetch the row's provider"),
+        }
+    }
+
+    /// Ctrl+R after walking the list with the arrow keys fetches the provider
+    /// the highlight has actually reached, not the first one in the list.
+    #[test]
+    fn refreshing_models_follows_the_keyboard_down_the_list() {
+        use crate::app::{Action, test_app};
+        use crate::config::{AuthKind, CustomProvider, Protocol};
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let provider = |name: &str, base: &str, key: &str| CustomProvider {
+            id: name.to_ascii_lowercase(),
+            name: name.to_owned(),
+            base_url: base.to_owned(),
+            auth: AuthKind::Bearer,
+            protocol: Protocol::ChatCompletions,
+            models: Vec::new(),
+            models_url: None,
+            token: Some(key.to_owned()),
+            encrypted: false,
+            secret: Default::default(),
+        };
+        let mut app = test_app();
+        app.custom_providers = vec![
+            provider("Alpha", "https://alpha.test/v1", "alpha-key"),
+            provider("Beta", "https://beta.test/v1", "beta-key"),
+        ];
+        let choice = |provider: &str, base_url: &str, id: &str, active| ModelChoice {
+            provider: provider.to_owned(),
+            base_url: base_url.to_owned(),
+            id: id.to_owned(),
+            name: id.to_owned(),
+            active_provider: active,
+        };
+        app.model_choices = vec![
+            choice("OpenAI", app.backend.base_url(), "gpt-4o", true),
+            choice("Alpha", "https://alpha.test/v1", "alpha-1", false),
+            choice("Alpha", "https://alpha.test/v1", "alpha-2", false),
+            choice("Beta", "https://beta.test/v1", "beta-1", false),
+        ];
+        app.model_picker = Some(ListPicker::default());
+        for _ in 0..3 {
+            app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        }
+        match app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL)) {
+            Action::FetchCustomModels { base_url, url, .. } => {
+                assert_eq!(base_url.as_deref(), Some("https://beta.test/v1"));
+                assert!(url.contains("beta.test"), "fetched {url}");
+            }
+            _ => panic!("ctrl+r did not fetch the provider under the highlight"),
+        }
+    }
+
+    /// Two endpoints can share a provider name. Refreshing must follow the
+    /// endpoint of the highlighted row, not the first provider that matches
+    /// the name.
+    #[test]
+    fn refreshing_models_targets_the_endpoint_not_just_the_name() {
+        use crate::app::{Action, test_app};
+        use crate::config::{AuthKind, CustomProvider, Protocol};
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let provider = |name: &str, base: &str| CustomProvider {
+            id: name.to_ascii_lowercase(),
+            name: name.to_owned(),
+            base_url: base.to_owned(),
+            auth: AuthKind::Bearer,
+            protocol: Protocol::ChatCompletions,
+            models: Vec::new(),
+            models_url: None,
+            token: Some("key".to_owned()),
+            encrypted: false,
+            secret: Default::default(),
+        };
+        let mut app = test_app();
+        app.custom_providers = vec![
+            provider("Proxy", "https://proxy-one.test/v1"),
+            provider("Proxy", "https://proxy-two.test/v1"),
+        ];
+        let choice = |base_url: &str, id: &str| ModelChoice {
+            provider: "Proxy".to_owned(),
+            base_url: base_url.to_owned(),
+            id: id.to_owned(),
+            name: id.to_owned(),
+            active_provider: false,
+        };
+        app.model_choices = vec![
+            choice("https://proxy-one.test/v1", "one-1"),
+            choice("https://proxy-two.test/v1", "two-1"),
+        ];
+        app.model_picker = Some(ListPicker {
+            selected: 1,
+            ..ListPicker::default()
+        });
+        match app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL)) {
+            Action::FetchCustomModels { base_url, url, .. } => {
+                assert_eq!(base_url.as_deref(), Some("https://proxy-two.test/v1"));
+                assert!(url.contains("proxy-two.test"), "fetched {url}");
+            }
+            _ => panic!("ctrl+r did not fetch the highlighted endpoint"),
         }
     }
 

@@ -339,7 +339,9 @@ mod tests {
     }
 
     fn paste_fixture(name: &str) -> std::path::PathBuf {
-        let path = std::env::temp_dir().join(name);
+        // A process id and a timestamp: two test binaries running at once
+        // cannot delete each other's paste fixture halfway through a case.
+        let path = crate::temp::unique_path(&format!("yopes-paste-{name}"), "png");
         std::fs::write(&path, tiny_png()).unwrap();
         path
     }
@@ -365,8 +367,8 @@ mod tests {
     #[test]
     fn pasted_paths_show_placeholders_that_number_per_prompt() {
         let mut app = crate::app::turn::tests::test_app();
-        let first = paste_fixture("yopes-paste-1.png");
-        let second = paste_fixture("yopes-paste-2.png");
+        let first = paste_fixture("one");
+        let second = paste_fixture("two");
         app.handle_paste(&first.display().to_string());
         app.handle_paste("just text");
         app.handle_paste(&second.display().to_string());
@@ -383,7 +385,7 @@ mod tests {
     #[test]
     fn submit_swaps_placeholders_back_and_resets_the_numbering() {
         let mut app = crate::app::turn::tests::test_app();
-        let path = paste_fixture("yopes-paste-3.png");
+        let path = paste_fixture("three");
         app.handle_paste(&path.display().to_string());
         let value = app.input.take();
         let resolved = app.resolve_image_placeholders(value);
@@ -400,7 +402,7 @@ mod tests {
     #[test]
     fn file_uris_with_escaped_spaces_paste_as_placeholders() {
         let mut app = crate::app::turn::tests::test_app();
-        let path = paste_fixture("yopes-paste uri.png");
+        let path = paste_fixture("space test");
         let uri = format!("file://{}", path.display()).replace(' ', "%20");
         app.handle_paste(&uri);
         assert!(app.input.before_cursor().ends_with("[Image 1]"));
@@ -410,7 +412,7 @@ mod tests {
     #[test]
     fn backspace_deletes_a_whole_placeholder_and_its_map_entry() {
         let mut app = crate::app::turn::tests::test_app();
-        let path = paste_fixture("yopes-paste-4.png");
+        let path = paste_fixture("backspace");
         app.handle_paste(&path.display().to_string());
         assert!(app.input.before_cursor().ends_with("[Image 1]"));
         assert!(app.remove_pasted_image_token());

@@ -311,7 +311,17 @@ fn spawn_audio_thread(event_tx: mpsc::Sender<MusicEvent>) -> mpsc::Sender<AudioC
         let mut was_playing = false;
 
         loop {
-            match cmd_rx.recv_timeout(Duration::from_millis(150)) {
+            // Only a deck with something queued needs the poll: an idle player
+            // sleeps on the channel instead of waking every 150 ms for a
+            // silence check that cannot fire.
+            let received = if was_playing {
+                cmd_rx.recv_timeout(Duration::from_millis(150))
+            } else {
+                cmd_rx
+                    .recv()
+                    .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+            };
+            match received {
                 Ok(AudioCmd::Play(path, volume)) => {
                     if let Some(old) = sink.take() {
                         old.stop();

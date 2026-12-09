@@ -25,7 +25,18 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 ratatui = { version = "0.30", features = ["crossterm_0_29"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "http2", "json", "stream", "native-tls"] }
 resvg = { version = "0.50", default-features = false }
-rodio = { version = "0.21", default-features = false, features = ["playback", "symphonia-all"] }
+rodio = {
+    version = "0.21",
+    default-features = false,
+    features = [
+        "playback",
+        "symphonia-aac",
+        "symphonia-isomp4",
+        "symphonia-mp3",
+        "symphonia-ogg",
+        "symphonia-vorbis",
+    ],
+}
 semver = "1.0.28"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -37,9 +48,16 @@ unicode-segmentation = "1.13"
 unicode-width = "0.2"
 usvg = { version = "0.50", default-features = false }
 
+# Line tables are enough to read a backtrace; full debug info costs more codegen
+# and link time than the editor breakpoints it buys.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.release]
+# Keep release builds linkable in parallel; one codegen unit makes LLVM dominate
+# build time and CPU usage for this binary without a measurable CLI benefit.
 lto = "thin"
-codegen-units = 1
+codegen-units = 16
 strip = true
 
 [lints.rust]

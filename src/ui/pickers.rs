@@ -56,7 +56,7 @@ pub(super) fn draw_model_picker(frame: &mut Frame, app: &App, picker: &ListPicke
 
     let block = Block::bordered()
         .border_type(crate::theme::border())
-        .border_style(Style::default().fg(dim()))
+        .border_style(Style::default().fg(panel_edge()))
         .style(Style::default().bg(surface(10)))
         .padding(Padding::new(2, 2, 0, 0))
         .title_top(title_top)
@@ -187,7 +187,7 @@ pub(super) fn draw_session_picker(frame: &mut Frame, app: &App, picker: &ListPic
         .unwrap_or_default();
     let block = Block::bordered()
         .border_type(crate::theme::border())
-        .border_style(Style::default().fg(dim()))
+        .border_style(Style::default().fg(panel_edge()))
         .style(Style::default().bg(surface(10)))
         .padding(Padding::new(2, 2, 0, 0))
         .title_top(Line::styled(
@@ -304,7 +304,7 @@ pub(super) fn draw_revert_picker(frame: &mut Frame, app: &App, picker: &ListPick
     };
     let block = Block::bordered()
         .border_type(crate::theme::border())
-        .border_style(Style::default().fg(dim()))
+        .border_style(Style::default().fg(panel_edge()))
         .style(Style::default().bg(surface(10)))
         .padding(Padding::new(2, 2, 0, 0))
         .title_top(Line::styled(
@@ -374,7 +374,7 @@ pub(super) fn draw_timeline_picker(frame: &mut Frame, app: &App, picker: &ListPi
     };
     let block = Block::bordered()
         .border_type(crate::theme::border())
-        .border_style(Style::default().fg(dim()))
+        .border_style(Style::default().fg(panel_edge()))
         .style(Style::default().bg(surface(10)))
         .padding(Padding::new(2, 2, 0, 0))
         .title_top(Line::styled(
@@ -455,7 +455,7 @@ pub(super) fn draw_palette(frame: &mut Frame, app: &App, palette: &[Suggestion],
     );
     let block = Block::bordered()
         .border_type(crate::theme::border())
-        .border_style(Style::default().fg(dim()))
+        .border_style(Style::default().fg(panel_edge()))
         .style(Style::default().bg(surface(10)))
         .padding(Padding::new(2, 2, 0, 0))
         .title_top(Line::styled(

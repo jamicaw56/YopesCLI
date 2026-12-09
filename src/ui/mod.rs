@@ -8,7 +8,7 @@ use ratatui::{
     widgets::{Block, Clear, Padding, Paragraph, Wrap},
 };
 use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
 use crate::{
     app::{
@@ -23,24 +23,35 @@ use crate::{
 };
 
 mod agents;
+mod animate;
 mod approval;
+mod backdrop;
 mod changelog;
 mod composer;
 mod connect;
 mod dialog;
+mod footer;
 mod glow;
+mod header;
 mod help;
+mod landing;
 mod markdown;
 mod mockups;
 mod music;
 mod pickers;
+mod progress;
 mod settings;
 mod stats;
+mod style;
+mod tabs;
+mod text;
 mod transcript;
+mod turn;
 
 use self::{
-    agents::*, approval::*, changelog::*, composer::*, connect::*, dialog::*, glow::*, help::*,
-    music::*, pickers::*, settings::*, stats::*, transcript::*,
+    agents::*, animate::*, approval::*, backdrop::*, changelog::*, composer::*, connect::*,
+    dialog::*, footer::*, glow::*, header::*, help::*, landing::*, music::*, pickers::*,
+    progress::*, settings::*, stats::*, style::*, tabs::*, text::*, transcript::*, turn::*,
 };
 
 /// How a `read_file` result surfaces in the transcript: quiet. The header and
@@ -71,297 +82,6 @@ fn is_hidden_tool(name: &str) -> bool {
     matches!(name, "todo_write")
 }
 
-/// Colors come from the active theme; see `crate::theme`.
-pub(crate) fn muted() -> Color {
-    crate::theme::current().muted
-}
-pub(crate) fn accent() -> Color {
-    crate::theme::current().accent
-}
-pub(crate) fn error() -> Color {
-    crate::theme::current().error
-}
-pub(crate) fn added() -> Color {
-    crate::theme::current().added
-}
-pub(crate) fn removed() -> Color {
-    crate::theme::current().removed
-}
-pub(crate) fn warning() -> Color {
-    crate::theme::current().warning
-}
-pub(crate) fn text() -> Color {
-    crate::theme::current().text
-}
-pub(crate) fn code() -> Color {
-    crate::theme::current().code
-}
-pub(crate) fn dim() -> Color {
-    crate::theme::current().dim
-}
-pub(crate) fn accent2() -> Color {
-    crate::theme::current().accent2
-}
-
-/// The backdrop's base color: a near-white wash on a light theme, a near-black
-/// one on a dark theme.
-fn backdrop_base(theme: &crate::theme::Theme) -> Color {
-    let light = match theme.dim {
-        Color::Rgb(r, g, b) => u32::from(r) + u32::from(g) + u32::from(b) > 420,
-        _ => false,
-    };
-    if light {
-        Color::Rgb(247, 248, 251)
-    } else {
-        Color::Rgb(9, 11, 19)
-    }
-}
-
-/// A lifted backdrop tone: the surface the prompt band and the modal panels
-/// sit on. Derived from the active palette instead of a new theme field, so
-/// every built-in theme gets the same relationship between canvas and panel.
-fn surface(amount: usize) -> Color {
-    let theme = crate::theme::current();
-    blend(backdrop_base(&theme), theme.accent, amount)
-}
-
-/// The color of one backdrop row: the sky gradient under `auto`, the theme's
-/// vertical wash otherwise.
-fn backdrop_row(
-    theme: &crate::theme::Theme,
-    sky: Option<&crate::theme::Sky>,
-    rows: usize,
-    y: usize,
-) -> Color {
-    let base = backdrop_base(theme);
-    let position = y * 100 / rows.max(1);
-    match sky {
-        Some(sky) => blend(
-            theme.accent2,
-            blend(
-                sky.top,
-                sky.horizon,
-                y * 100 / rows.saturating_sub(1).max(1),
-            ),
-            95,
-        ),
-        None if position < 40 => blend(theme.accent2, base, 90),
-        None if position < 75 => blend(theme.accent, base, 94),
-        None => base,
-    }
-}
-
-/// The sun's disc in cell units: center column and row, tint, strength, and
-/// glow radius. A cell is about twice as tall as wide, so row distances count
-/// double.
-type SunGlow = Option<(f32, f32, Color, f32, f32)>;
-
-fn sun_glow(sky: Option<&crate::theme::Sky>, rows: usize, columns: usize) -> SunGlow {
-    sky.and_then(|sky| sky.sun.as_ref()).map(|sun| {
-        let radius = (columns as f32 * 0.16).clamp(6.0, 22.0);
-        (
-            sun.x * columns as f32,
-            sun.y * rows as f32,
-            sun.color,
-            sun.strength as f32,
-            radius,
-        )
-    })
-}
-
-/// The row color under the sun: unchanged away from it, tinted toward the sun
-/// by a falling-off glow, with a bright core.
-fn ground(color: Color, sun: SunGlow, x: usize, y: usize) -> Color {
-    let Some((cx, cy, tint, strength, radius)) = sun else {
-        return color;
-    };
-    let (dx, dy) = (x as f32 - cx, (y as f32 - cy) * 2.0);
-    let distance = (dx * dx + dy * dy).sqrt();
-    if distance >= radius {
-        color
-    } else if distance < 1.5 {
-        blend(color, Color::Rgb(255, 226, 150), (strength * 1.4) as usize)
-    } else {
-        let falloff = 1.0 - distance / radius;
-        blend(color, tint, (strength * falloff * falloff) as usize)
-    }
-}
-
-/// What an empty cell shows in front of the wash: rain or snow, a star, a grid
-/// dot, or nothing.
-fn backdrop_glyph(
-    sky: bool,
-    weather: crate::weather::Weather,
-    stars: usize,
-    phase: usize,
-    row: Color,
-    x: usize,
-    y: usize,
-    position: usize,
-) -> Option<(&'static str, Color)> {
-    if let Some(symbol) = crate::weather::drop_at(weather, x, y, phase) {
-        let ink = blend(
-            if weather == crate::weather::Weather::Snow {
-                Color::Rgb(220, 228, 244)
-            } else {
-                Color::Rgb(140, 170, 214)
-            },
-            row,
-            45,
-        );
-        return Some((symbol, ink));
-    }
-    if sky {
-        let mut h = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA6B);
-        h ^= h >> 15;
-        h = h.wrapping_mul(0x2C1B_3C6D);
-        h ^= h >> 13;
-        if position < 70 && (h % 1000) as usize * 4 < stars {
-            let symbol = if h % 7 == 0 { "*" } else { "·" };
-            return Some((symbol, blend(Color::Rgb(205, 214, 255), row, 55)));
-        }
-    }
-    None
-}
-
-/// A quiet ambient backdrop: a vertical wash in the active theme. Widgets
-/// draw over it, so empty cells stop looking like a flat void without
-/// competing with the transcript.
-///
-/// Only the background is painted here. Its glyphs land in
-/// `draw_backdrop_glyphs` after every widget: ratatui patches styles, so a
-/// dot's foreground left under a later span without a color tinted that text
-/// in the dot's faint color.
-///
-/// The sun's glow is the expensive part (a distance and a blend per cell), so
-/// the bottom decoration level drops it and leaves the plain row wash.
-fn draw_backdrop(frame: &mut Frame, area: Rect) {
-    let theme = crate::theme::current();
-    let sky = crate::theme::sky();
-    let rows = usize::from(area.height);
-    let columns = usize::from(area.width);
-    let sun = match motion() {
-        Motion::Still => None,
-        Motion::Full | Motion::Calm => sun_glow(sky.as_ref(), rows, columns),
-    };
-    let mut lines = Vec::with_capacity(rows);
-    for y in 0..rows {
-        let color = backdrop_row(&theme, sky.as_ref(), rows, y);
-        // Neighbours with one style share a span, so a quiet row stays a
-        // handful of spans instead of one per cell.
-        let mut spans = Vec::new();
-        let mut run = String::new();
-        let mut run_style = Style::default();
-        for x in 0..columns {
-            let style = Style::default().bg(ground(color, sun, x, y));
-            if style != run_style && !run.is_empty() {
-                spans.push(Span::styled(std::mem::take(&mut run), run_style));
-            }
-            run_style = style;
-            run.push(' ');
-        }
-        if !run.is_empty() {
-            spans.push(Span::styled(run, run_style));
-        }
-        lines.push(Line::from(spans));
-    }
-    frame.render_widget(Paragraph::new(lines), area);
-}
-
-/// The backdrop's glyphs, painted after every widget so a cell that carries
-/// text or a panel keeps its own foreground. A cell is only decorated while it
-/// is still empty and still sits on the wash: anything a widget painted is
-/// left alone.
-///
-/// `phase` is the app's 100ms tick: it slides the rain and snow of `auto`.
-///
-/// Under load this paints less rather than differently: `Calm` freezes the
-/// fall where it is (the sky keeps its weather, the drops stop moving), and
-/// `Still` leaves the grid off the frame entirely.
-fn draw_backdrop_glyphs(frame: &mut Frame, area: Rect, canvas: Rect, phase: usize) {
-    let motion = motion();
-    if motion == Motion::Still {
-        return;
-    }
-    // The canvas is where the eye rests: the transcript, not the chrome. A
-    // glyph outside it (a header, a prompt, a status row) would read as a
-    // smudge on the text it sits next to.
-    let canvas = canvas.intersection(area);
-    if canvas.width == 0 || canvas.height == 0 {
-        return;
-    }
-    // A still sky: one frozen phase instead of a moving one costs the same
-    // per cell, so the win is the ticker stopping, not this call.
-    let phase = if motion >= Motion::Calm { 0 } else { phase };
-    let theme = crate::theme::current();
-    let sky = crate::theme::sky();
-    let weather = sky
-        .as_ref()
-        .map_or(crate::weather::Weather::Unknown, |sky| sky.weather);
-    let stars = sky.as_ref().map_or(0, |sky| sky.stars);
-    let rows = usize::from(area.height);
-    let columns = usize::from(area.width);
-    let sun = sun_glow(sky.as_ref(), rows, columns);
-    let buffer = frame.buffer_mut();
-    for screen_y in canvas.y..canvas.y.saturating_add(canvas.height) {
-        let y = usize::from(screen_y.saturating_sub(area.y));
-        let color = backdrop_row(&theme, sky.as_ref(), rows, y);
-        let position = y * 100 / rows.max(1);
-        // A row that carries text belongs to the conversation, not the sky:
-        // one glyph check for the row beats a per-cell neighbour scan.
-        let text_row = (canvas.x..canvas.x.saturating_add(canvas.width)).any(|screen_x| {
-            buffer
-                .cell((screen_x, screen_y))
-                .is_some_and(|cell| cell.symbol() != " ")
-        });
-        if text_row {
-            continue;
-        }
-        for screen_x in canvas.x..canvas.x.saturating_add(canvas.width) {
-            let x = usize::from(screen_x.saturating_sub(area.x));
-            // A blank cell wedged between glyphs belongs to a text line: the
-            // grid stays out of it, so no dot lands between two words.
-            let neighbour_text = |dx: isize| {
-                let at = screen_x as isize + dx;
-                (at >= area.x as isize && at < (area.x + area.width) as isize)
-                    && buffer
-                        .cell((at as u16, screen_y))
-                        .is_some_and(|cell| cell.symbol() != " ")
-            };
-            if neighbour_text(-1) || neighbour_text(1) {
-                continue;
-            }
-            let Some(cell) = buffer.cell_mut((screen_x, screen_y)) else {
-                continue;
-            };
-            // Text, a wide glyph's tail, or a widget's own foreground or
-            // background: not ours. A span patching a color leaves the cell
-            // marked, even when it painted only blanks.
-            if cell.symbol() != " "
-                || cell.skip
-                || cell.fg != Color::Reset
-                || cell.bg != ground(color, sun, x, y)
-            {
-                continue;
-            }
-            let Some((symbol, ink)) =
-                backdrop_glyph(sky.is_some(), weather, stars, phase, color, x, y, position)
-            else {
-                continue;
-            };
-            cell.set_symbol(symbol);
-            cell.fg = ink;
-        }
-    }
-}
-
-pub(super) fn spans_width(spans: &[Span<'_>]) -> usize {
-    spans
-        .iter()
-        .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
-        .sum()
-}
-
 /// Rows of command text shown in the approval prompt before it stops.
 const MAX_APPROVAL_LINES: usize = 4;
 /// Tool output rows shown before the rest is collapsed.
@@ -369,85 +89,6 @@ const TOOL_OUTPUT_PREVIEW_LINES: usize = 7;
 /// Rows of the command palette shown before it scrolls: the list never eats
 /// more than this many transcript rows.
 const MAX_PALETTE_ROWS: usize = 10;
-/// The one live-status glyph: a filled dot whose color breathes. Nothing
-/// spins and nothing reflows, so a status row keeps its width while it moves.
-pub(super) const LIVE_DOT: &str = "●";
-
-/// A breathing color on the 100ms ticker: from `base` to `bright` and back
-/// over about a second.
-///
-/// This is what replaced the braille spinner: a live row reads as alive from
-/// its light, not from a rotating glyph that drags the eye to the left edge
-/// of every line it touches.
-///
-/// A governed frame holds the breath at its brightest instead of stepping it:
-/// the row still points at what is running, without asking for a repaint.
-pub(super) fn breathe(step: usize, base: Color, bright: Color) -> Style {
-    if motion() >= Motion::Calm {
-        return Style::default().fg(blend(base, bright, 70));
-    }
-    let phase = (step % 14) as f32 / 14.0 * std::f32::consts::TAU;
-    let wave = (phase.sin() * 0.5 + 0.5) * 100.0;
-    Style::default().fg(blend(base, bright, wave as usize))
-}
-
-/// A sweep of light crossing `text`, one pass every couple of seconds: each
-/// glyph is blended toward `bright` by how close it sits to a head that
-/// travels the string.
-///
-/// The words stay where they are and only their color moves, so a thinking
-/// line has momentum without the spinner's churn.
-pub(super) fn shimmer(text: &str, step: usize, base: Color, bright: Color) -> Vec<Span<'static>> {
-    // A governed frame paints the label flat: same words, one span, no blend
-    // per character.
-    if motion() >= Motion::Calm {
-        return vec![Span::styled(text.to_owned(), Style::default().fg(base))];
-    }
-    // Four quiet cells ahead of the text, so the sweep starts off the first
-    // glyph instead of lighting it up from nothing.
-    let lead = 4usize;
-    let length = text.chars().count();
-    let period = length + lead + 6;
-    let head = (step / 2) % period;
-    let mut spans: Vec<Span<'static>> = Vec::with_capacity(length);
-    let mut run = String::new();
-    let mut run_style = Style::default().fg(base);
-    for (index, character) in text.chars().enumerate() {
-        let distance = (index + lead).abs_diff(head);
-        // A three-cell gradient: full, two thirds, one third, then back to
-        // the base color, which keeps the sweep cheap to blend per frame.
-        let style = match distance {
-            0 => Style::default().fg(bright),
-            1 => Style::default().fg(blend(base, bright, 66)),
-            2 => Style::default().fg(blend(base, bright, 33)),
-            _ => Style::default().fg(base),
-        };
-        if style != run_style && !run.is_empty() {
-            spans.push(Span::styled(std::mem::take(&mut run), run_style));
-        }
-        run_style = style;
-        run.push(character);
-    }
-    if !run.is_empty() {
-        spans.push(Span::styled(run, run_style));
-    }
-    spans
-}
-
-/// A shimmering status prefix: the breathing dot and a swept label.
-pub(super) fn live_label(
-    label: &str,
-    step: usize,
-    base: Color,
-    bright: Color,
-) -> Vec<Span<'static>> {
-    let mut spans = vec![
-        Span::styled(LIVE_DOT, breathe(step, base, bright)),
-        Span::styled(" ", Style::default().fg(base)),
-    ];
-    spans.extend(shimmer(label, step, base, bright));
-    spans
-}
 
 pub(super) fn responsive_palette_width(area_width: u16) -> u16 {
     (area_width.saturating_sub(4) * 85 / 100)
@@ -470,29 +111,6 @@ fn workspace_label(path: &std::path::Path) -> String {
         }
     }
     path.display().to_string().replace('\\', "/")
-}
-
-/// The streaming caret alternates on a ~300ms cadence driven by the 100ms
-/// ticker, so a quiet stretch of tokens still reads as alive. A governed frame
-/// keeps the caret drawn instead of blinking it away, so the row never goes
-/// empty while tokens arrive.
-fn caret(spinner: usize) -> &'static str {
-    if perf::motion() >= perf::Motion::Calm {
-        return "▌";
-    }
-    if (spinner / 3) % 2 == 0 { "▌" } else { "" }
-}
-
-/// The live "thinking" row: a breathing rail mark and the swept word.
-///
-/// This is what a stream with no text yet shows instead of a blinking cursor
-/// on its own line: the row says what is happening, and its light says the
-/// process is alive.
-pub(super) fn thinking_line(step: usize) -> Line<'static> {
-    let mut spans = vec![Span::styled("▍", breathe(step, dim(), accent()))];
-    spans.push(Span::styled(" ", Style::default().fg(dim())));
-    spans.extend(shimmer("thinking", step, muted(), accent2()));
-    Line::from(spans)
 }
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
@@ -737,376 +355,12 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     draw_backdrop_glyphs(frame, area, transcript_area, app.spinner);
 }
 
-fn truncate(text: &str, width: usize) -> String {
-    if width == 0 {
-        return String::new();
-    }
-    if UnicodeWidthStr::width(text) <= width {
-        return text.to_owned();
-    }
-    let mut result = String::new();
-    let mut used = 0usize;
-    for grapheme in text.graphemes(true) {
-        let cells = UnicodeWidthStr::width(grapheme);
-        if used + cells + 1 > width {
-            break;
-        }
-        result.push_str(grapheme);
-        used += cells;
-    }
-    result.push('…');
-    result
-}
-
-// ponytail: 4-space tab stops; add configurable tab size if user settings support it.
-/// Tabs become spaces and carriage returns are stripped: ratatui has no tab stops
-/// and raw `\r` desyncs cursor position in terminal cells.
-pub(super) fn normalize_line(line: &str) -> String {
-    let mut output = String::with_capacity(line.len());
-    let mut column = 0;
-    for ch in line.chars() {
-        if ch == '\r' {
-            continue;
-        }
-        if ch == '\t' {
-            let spaces = 4 - column % 4;
-            output.push_str(&" ".repeat(spaces));
-            column += spaces;
-        } else {
-            output.push(ch);
-            column += UnicodeWidthChar::width(ch).unwrap_or(0);
-        }
-    }
-    output
-}
-
-/// Pad `text` with spaces to `width` display columns, so CJK and emoji
-/// align like ASCII does.
-#[cfg(test)]
-pub(super) fn pad_to(text: &str, width: usize) -> String {
-    let display = UnicodeWidthStr::width(text);
-    if display >= width {
-        text.to_owned()
-    } else {
-        format!("{text}{}", " ".repeat(width - display))
-    }
-}
-
-/// Fit `text` to exactly `width` columns: truncates with ellipsis if longer,
-/// pads with spaces if shorter.
-pub(super) fn fit_to(text: &str, width: usize) -> String {
-    let truncated = truncate(text, width);
-    let display = UnicodeWidthStr::width(truncated.as_str());
-    if display >= width {
-        truncated
-    } else {
-        format!("{truncated}{}", " ".repeat(width - display))
-    }
-}
-
-/// The stats a finished reply carries: tokens out, then how long.
-fn usage_label(usage: Usage) -> String {
-    let mut text = format!("out {}", format_tokens(usage.completion_tokens));
-    let seconds = usage.elapsed_ms as f64 / 1000.0;
-    if usage.elapsed_ms > 0 {
-        text.push_str(&format!(" · {seconds:.1}s"));
-    }
-    if usage.ttft_ms > 0 {
-        text.push_str(&format!(" · rtt {}", format_rtt(usage.ttft_ms)));
-    }
-    if let Some(rate) = usage.tokens_per_second() {
-        text.push_str(&format!(" · {rate:.0} t/s"));
-    }
-    text
-}
-
-/// A hairline that fades from `from` to `to` along its length, drawn in a
-/// dozen bands: a rule that stops dead at the edge reads as a wall, one that
-/// sinks into the backdrop reads as light.
-fn fade_rule(fill: usize, from: Color, to: Color) -> Vec<Span<'static>> {
-    const BANDS: usize = 12;
-    if fill == 0 {
-        return Vec::new();
-    }
-    let bands = fill.min(BANDS);
-    let mut spans = Vec::with_capacity(bands);
-    let mut used = 0usize;
-    for band in 1..=bands {
-        let cells = fill * band / bands - used;
-        used += cells;
-        let style = Style::default().fg(blend(from, to, band * 100 / bands));
-        spans.push(Span::styled("─".repeat(cells), style));
-    }
-    spans
-}
-
-/// A turn header: the speaker's rail, the name, then a rule that runs to the
-/// edge. A finished reply's stats ride the rule's right end, where they belong
-/// to the turn instead of floating under it as one more faint line.
-///
-/// The rule replaces the blank row that used to separate turns: the same
-/// amount of screen, but the boundary between one voice and the next is now
-/// visible at a glance.
-fn turn_header(role: &str, width: u16, rail: Color, meta: Option<String>) -> Line<'static> {
-    let role_width = UnicodeWidthStr::width(role);
-    let head = 2 + role_width + 1; // "▌ " + role + " "
-    let meta =
-        meta.filter(|meta| UnicodeWidthStr::width(meta.as_str()) + head + 6 <= usize::from(width));
-    let meta_cost = meta
-        .as_ref()
-        .map(|meta| 1 + UnicodeWidthStr::width(meta.as_str()))
-        .unwrap_or(0);
-    let fill = usize::from(width).saturating_sub(head + meta_cost);
-    let mut spans = vec![
-        Span::styled("▌ ", Style::default().fg(rail)),
-        Span::styled(
-            role.to_owned(),
-            Style::default().fg(text()).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(" ", Style::default().fg(dim())),
-    ];
-    if fill > 0 {
-        spans.extend(fade_rule(
-            fill,
-            dim(),
-            backdrop_base(&crate::theme::current()),
-        ));
-    }
-    if let Some(meta) = meta {
-        spans.push(Span::styled(" ", Style::default().fg(dim())));
-        spans.push(Span::styled(meta, Style::default().fg(muted())));
-    }
-    Line::from(spans)
-}
-
-/// Thinking above a reply: every dim line while streaming or expanded, and
-/// after the reply a single summary that the expand set can open back up.
-/// Lines of thinking shown while streaming; older lines collapse into a
-/// summary so long reasoning does not re-wrap the whole transcript per frame.
-const STREAMING_REASONING_LINES: usize = 24;
-
-/// Reply characters parsed for markdown while the message streams. The
-/// viewport follows the tail while a reply streams, so the earlier text sits
-/// above the fold anyway; re-parsing it on every frame is the lag.
-const STREAMING_MARKDOWN_CHARS: usize = 8000;
-
-/// The tail of a streaming reply, cut forward to a character boundary.
-fn streaming_tail(content: &str) -> &str {
-    if content.len() <= STREAMING_MARKDOWN_CHARS {
-        return content;
-    }
-    let mut cut = content.len() - STREAMING_MARKDOWN_CHARS;
-    while !content.is_char_boundary(cut) {
-        cut += 1;
-    }
-    &content[cut..]
-}
-
-fn reasoning_lines(message: &Message, streaming: bool, expanded: bool) -> Vec<Line<'static>> {
-    let lines: Vec<&str> = message
-        .reasoning
-        .split('\n')
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect();
-    if lines.is_empty() {
-        return Vec::new();
-    }
-    if streaming || expanded {
-        let style = Style::default().fg(muted());
-        let hidden = lines.len().saturating_sub(STREAMING_REASONING_LINES);
-        let show_hidden = streaming && hidden > 0 && !expanded;
-        let start = if show_hidden { hidden } else { 0 };
-        let mut output: Vec<Line<'static>> = Vec::new();
-        if show_hidden {
-            output.push(Line::from(vec![
-                Span::styled("│ ", Style::default().fg(muted())),
-                Span::styled(format!("… {hidden} earlier lines of thinking"), style),
-            ]));
-        }
-        // A fenced block in the thinking is drawn as a code box instead of raw
-        // backticks, so a model that sketches code mid-thought reads as code.
-        let mut in_code = false;
-        for line in &lines[start..] {
-            if let Some(language) = line.trim_start().strip_prefix("```") {
-                let opening = !in_code;
-                in_code = opening;
-                let language = language.trim();
-                let head = match (opening, language.is_empty()) {
-                    (true, true) => "╭─ code".to_owned(),
-                    (true, false) => format!("╭─ {language}"),
-                    (false, _) => "╰─".to_owned(),
-                };
-                output.push(Line::from(vec![
-                    Span::styled("│ ", Style::default().fg(muted())),
-                    Span::styled(head, Style::default().fg(code())),
-                ]));
-                continue;
-            }
-            let mut spans = vec![Span::styled("│ ", Style::default().fg(muted()))];
-            if in_code {
-                spans.push(Span::styled("│ ", Style::default().fg(dim())));
-                spans.push(Span::styled(
-                    (*line).to_owned(),
-                    Style::default().fg(code()),
-                ));
-            } else {
-                spans.push(Span::styled((*line).to_owned(), style));
-            }
-            output.push(Line::from(spans));
-        }
-        return output;
-    }
-    // A finished reply folds the whole thought into one line: the reader asked
-    // for the time it took, not for the transcript of the deliberation.
-    let label = thought_label(message.reasoning_ms);
-    let text = if lines.len() > 2 {
-        format!("{label} · {} lines", lines.len())
-    } else {
-        format!("{label} · {}", lines.join(" "))
-    };
-    vec![Line::from(vec![
-        Span::styled("▸ ", Style::default().fg(muted())),
-        Span::styled(text, Style::default().fg(muted())),
-    ])]
-}
-
-/// `Thought for 20s`, or `Thought` when the duration was not recorded (a
-/// session saved before timings existed).
-fn thought_label(ms: Option<u64>) -> String {
-    let Some(ms) = ms else {
-        return "Thought".to_owned();
-    };
-    let secs = (ms / 1000).max(1);
-    if secs < 60 {
-        format!("Thought for {secs}s")
-    } else {
-        format!("Thought for {}m {}s", secs / 60, secs % 60)
-    }
-}
-
 fn padded(area: Rect, horizontal: u16) -> Rect {
     Rect {
         x: area.x.saturating_add(horizontal),
         width: area.width.saturating_sub(horizontal.saturating_mul(2)),
         ..area
     }
-}
-
-fn wrapped_line_count(text: &str, width: u16) -> usize {
-    let width = usize::from(width).max(1);
-    text.split('\n').map(|line| wrapped_rows(line, width)).sum()
-}
-
-/// The cell width ratatui gives one grapheme; see ratatui-core's `CellWidth`.
-fn grapheme_width(grapheme: &str) -> usize {
-    let width = grapheme.width();
-    // Halfwidth katakana dakuten/handakuten are zero-width by Unicode but a
-    // cell each in a terminal, and ratatui widens them to match.
-    let marks = grapheme
-        .chars()
-        .filter(|character| matches!(character, '\u{FF9E}' | '\u{FF9F}'))
-        .count();
-    width + marks
-}
-
-/// Whether ratatui's wrapper treats a grapheme as whitespace. A zero-width
-/// space counts, a no-break space does not.
-fn grapheme_is_whitespace(grapheme: &str) -> bool {
-    grapheme == "\u{200b}" || grapheme.chars().all(char::is_whitespace) && grapheme != "\u{00a0}"
-}
-
-/// Rows ratatui's `WordWrapper { trim: false }` renders for one logical line.
-///
-/// A port of `process_input` from ratatui-core's `reflow`: greedy word wrap,
-/// with a word longer than the width split across rows. Every caller in this
-/// crate wraps with `trim: false`, which is the only mode ported here. The
-/// transcript's scroll offset, its click map and its "N more lines" counts all
-/// come from this number, so it has to equal what `Paragraph` actually paints
-/// — a small disagreement leaves the tail floating above the prompt with blank
-/// rows under it. `wrapped_counts_match_what_the_renderer_paints` holds it to
-/// that.
-fn wrapped_rows(line: &str, width: usize) -> usize {
-    let width = width.max(1);
-    // Control characters never reach the wrapper: `Span::styled_graphemes`
-    // drops the graphemes that contain them, so they cost no width here.
-    let graphemes: Vec<&str> = line
-        .graphemes(true)
-        .filter(|grapheme| !grapheme.contains(char::is_control))
-        .collect();
-    let mut rows = 0usize;
-    let mut line_width = 0usize;
-    let mut word_width = 0usize;
-    let mut whitespace_width = 0usize;
-    // The wrapper's own buffers, kept as counts: the graphemes themselves
-    // only matter for their widths once the row count is the only question.
-    let mut pending_line = 0usize;
-    let mut pending_word = 0usize;
-    let mut pending_whitespace: std::collections::VecDeque<usize> =
-        std::collections::VecDeque::new();
-    let mut non_whitespace_previous = false;
-
-    for grapheme in graphemes {
-        let is_whitespace = grapheme_is_whitespace(grapheme);
-        let symbol_width = grapheme_width(grapheme);
-        if symbol_width > width {
-            continue;
-        }
-
-        let word_found = non_whitespace_previous && is_whitespace;
-        let untrimmed_overflow =
-            pending_line == 0 && word_width + whitespace_width + symbol_width > width;
-        if word_found || untrimmed_overflow {
-            // `trim` is false, so the whitespace before a word always lands on
-            // the line the word is measured on.
-            pending_line += pending_whitespace.len();
-            line_width += whitespace_width;
-            pending_line += pending_word;
-            line_width += word_width;
-            pending_whitespace.clear();
-            whitespace_width = 0;
-            word_width = 0;
-            pending_word = 0;
-        }
-
-        let line_full = line_width >= width;
-        let pending_word_overflow =
-            symbol_width > 0 && line_width + whitespace_width + word_width >= width;
-        if line_full || pending_word_overflow {
-            rows += 1;
-            let mut remaining = width.saturating_sub(line_width);
-            line_width = 0;
-            pending_line = 0;
-            // Whitespace that still fits the row that just ended is spent on
-            // it; the rest wraps to the next row.
-            while let Some(&front) = pending_whitespace.front() {
-                if front > remaining {
-                    break;
-                }
-                whitespace_width -= front;
-                remaining -= front;
-                pending_whitespace.pop_front();
-            }
-            if is_whitespace && pending_whitespace.is_empty() {
-                continue;
-            }
-        }
-
-        if is_whitespace {
-            whitespace_width += symbol_width;
-            pending_whitespace.push_back(symbol_width);
-        } else {
-            word_width += symbol_width;
-            pending_word += 1;
-        }
-        non_whitespace_previous = !is_whitespace;
-    }
-
-    // The rest of the line: its pending whitespace and last word. The wrapper
-    // pushes that as one final row, and pushes a single empty row when the
-    // line had nothing to paint at all.
-    let total = rows + usize::from(pending_line + pending_whitespace.len() + pending_word > 0);
-    total.max(1)
 }
 
 #[cfg(test)]
@@ -1523,6 +777,43 @@ mod tests {
         assert!(crate::theme::set("dark"));
         let plain = foregrounds(&mut app);
         assert_ne!(plain, second);
+    }
+
+    /// The aurora glass reaches the frame: the landing canvas is a vertical
+    /// gradient, the wordmark carries an accent, and the prompt rim glows.
+    #[test]
+    fn the_aurora_layer_reaches_the_frame() {
+        use ratatui::{Terminal, backend::TestBackend, style::Color};
+
+        // The palette is process-wide: hold it still for this case.
+        let _guard = crate::theme::lock();
+        assert!(crate::theme::set("dark"));
+        let mut app = crate::app::test_app();
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let cell_at = |symbol: &str, min_row: u16| {
+            (min_row..30)
+                .flat_map(|row| (0..100u16).map(move |column| (column, row)))
+                .find(|(column, row)| buffer[(*column, *row)].symbol() == symbol)
+                .unwrap_or_else(|| panic!("no {symbol} below row {min_row}"))
+        };
+
+        // The canvas is lit from above, not a flat fill.
+        let top = buffer[(1, 4)].bg;
+        let bottom = buffer[(1, 24)].bg;
+        assert!(matches!(top, Color::Rgb(..)), "unpainted backdrop: {top:?}");
+        assert_ne!(top, bottom, "the backdrop is flat");
+
+        // The hero is block letters in an RGB accent, not the terminal's ink.
+        let hero = cell_at("█", 0);
+        assert!(matches!(buffer[hero].fg, Color::Rgb(..)));
+
+        // An idle prompt wears the bright glass rim.
+        let prompt = cell_at("╭", 20);
+        assert_eq!(buffer[prompt].fg, super::panel_glow());
     }
 
     #[test]
