@@ -16,7 +16,10 @@
 //! with the frame timings.
 
 use std::{
-    sync::{Mutex, MutexGuard, OnceLock},
+    sync::{
+        Mutex, MutexGuard, OnceLock,
+        atomic::{AtomicU8, Ordering},
+    },
     time::Duration,
 };
 
@@ -135,16 +138,99 @@ fn governor() -> MutexGuard<'static, Governor> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// A level the user pinned, overriding the governor: `0` is automatic, `1`
+/// full, `2` calm, `3` still. A person who asks for the animations of a
+/// powerful terminal, or for a still screen on a slow one, should not have to
+/// argue with a frame-cost average.
+static PINNED: AtomicU8 = AtomicU8::new(0);
+
+/// Pin the decoration level; `None` hands the decision back to the governor.
+pub fn pin(level: Option<Motion>) {
+    let value = match level {
+        None => 0,
+        Some(Motion::Full) => 1,
+        Some(Motion::Calm) => 2,
+        Some(Motion::Still) => 3,
+    };
+    PINNED.store(value, Ordering::Relaxed);
+    // A test keeps the pin on its own thread as well: the global above is
+    // written for the real run, and `pinned` ignores it under test so a case
+    // that pins a level cannot change what its neighbours draw.
+    #[cfg(test)]
+    PINNED_TEST.with(|cell| cell.set(value));
+}
+
+/// The level the user pinned, if they pinned one.
+pub fn pinned() -> Option<Motion> {
+    #[cfg(test)]
+    let packed = PINNED_TEST.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    let packed = PINNED.load(Ordering::Relaxed);
+    match packed {
+        1 => Some(Motion::Full),
+        2 => Some(Motion::Calm),
+        3 => Some(Motion::Still),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static PINNED_TEST: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
 /// The decoration level a frame may use right now.
 pub fn motion() -> Motion {
     // A test pins the level on its own thread: the real governor is global and
     // the test harness runs cases in parallel, so a test that wrote to it
-    // would change what every other rendering test sees.
+    // would change what every other rendering test sees. Checked before the
+    // user's pin so `with_motion` can hold a level whatever the config says.
     #[cfg(test)]
     if let Some(forced) = FORCED.with(std::cell::Cell::get) {
         return forced;
     }
+    // A pinned level wins over the governor: the person at the keyboard asked
+    // for it, and it survives a slow or a fast run alike.
+    if let Some(level) = pinned() {
+        return level;
+    }
     governor().motion()
+}
+
+/// The words pinning cycles through.
+pub fn motion_choices() -> [&'static str; 4] {
+    ["auto", "full", "calm", "still"]
+}
+
+/// Pin by the name a setting shows; `false` when the name is unknown.
+pub fn pin_by_name(name: &str) -> bool {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "auto" => {
+            pin(None);
+            true
+        }
+        "full" => {
+            pin(Some(Motion::Full));
+            true
+        }
+        "calm" => {
+            pin(Some(Motion::Calm));
+            true
+        }
+        "still" => {
+            pin(Some(Motion::Still));
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The name the pin is shown under, `auto` when the governor decides.
+pub fn pin_name() -> &'static str {
+    match pinned() {
+        None => "auto",
+        Some(level) => level.label(),
+    }
 }
 
 #[cfg(test)]

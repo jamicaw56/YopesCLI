@@ -1208,6 +1208,75 @@ mod tests {
         assert!(row > 10, "the canvas above the message stays empty: {row}");
     }
 
+    /// Expanding a tool result or a thinking block keeps the tail on the
+    /// bottom of the canvas. The wrap estimate used to count an extra row for
+    /// every whitespace-only line, so the transcript scrolled past its own
+    /// tail and left a page of blank rows under the last painted line.
+    #[test]
+    fn expanding_keeps_the_tail_on_the_bottom() {
+        use crate::session::{Message, Role, ToolCall};
+        use ratatui::{Terminal, backend::TestBackend};
+
+        // Blank rows between the output: the shape the estimate got wrong.
+        let output = (0..60)
+            .map(|index| format!("line {index}\n\n"))
+            .collect::<String>();
+        let mut app = crate::app::test_app();
+        app.session
+            .messages
+            .push(Message::new(Role::User, "run it"));
+        let mut thought = Message::new(Role::Assistant, "done");
+        thought.reasoning = (0..40)
+            .map(|index| format!("thought {index}"))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        app.session.messages.push(thought);
+        let mut calls = Message::new(Role::Assistant, "");
+        calls.tool_calls = Some(vec![ToolCall::new("c1", "run_command", "{}")]);
+        app.session.messages.push(calls);
+        app.session.messages.push(Message {
+            role: Role::Tool,
+            content: output,
+            reasoning: String::new(),
+            reasoning_ms: None,
+            tool_calls: None,
+            tool_call_id: Some("c1".to_owned()),
+            usage: None,
+            images: Vec::new(),
+            error: None,
+        });
+
+        // The blank rows between the last painted line and the prompt.
+        let blank_rows = |app: &mut crate::app::App| {
+            let mut terminal = Terminal::new(TestBackend::new(80, 30)).unwrap();
+            terminal.draw(|frame| crate::ui::draw(frame, app)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let area = app
+                .transcript_area
+                .expect("the transcript publishes its area");
+            let bottom = area.y + area.height;
+            let painted = (area.y..bottom).rev().find(|row| {
+                (area.x..area.x + area.width)
+                    .any(|column| !buffer[(column, *row)].symbol().trim().is_empty())
+            });
+            painted.map_or(usize::from(area.height), |row| {
+                usize::from(bottom - 1 - row)
+            })
+        };
+
+        assert!(blank_rows(&mut app) <= 1, "the folded transcript has a gap");
+        app.expanded.insert("c1".to_owned());
+        assert!(
+            blank_rows(&mut app) <= 1,
+            "an expanded tool result left blank rows under the tail"
+        );
+        app.expanded.insert("reason-1".to_owned());
+        assert!(
+            blank_rows(&mut app) <= 1,
+            "expanded thinking left blank rows under the tail"
+        );
+    }
+
     /// A long edit diff folds inside its frame, and a click on any of its rows
     /// expands it in place.
     #[test]

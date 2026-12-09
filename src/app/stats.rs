@@ -13,7 +13,7 @@ impl App {
             self.info("Approve or deny the pending tool first.");
             return;
         }
-        self.stats = Some(StatsView::open());
+        self.stats = Some(StatsView::open(self.prices()));
         self.palette_hidden = true;
     }
 

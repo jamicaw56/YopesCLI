@@ -236,6 +236,72 @@ pub const THEMES: [(&str, Theme); 13] = [
 static INDEX: AtomicUsize = AtomicUsize::new(0);
 /// On while the palette follows the local clock instead of a static one.
 static AUTO: AtomicBool = AtomicBool::new(false);
+/// On while RGB mode is: every role's hue walks the wheel over time.
+static RGB: AtomicBool = AtomicBool::new(false);
+/// Frames drawn since startup, for the RGB walk: the hue moves once per frame,
+/// and RGB mode keeps the ticker running, so the rainbow turns while it is on.
+static FRAMES: AtomicUsize = AtomicUsize::new(0);
+/// The frame a panel is drawn with: 0 rounded, 1 square, 2 double, 3 thick.
+static BORDER: AtomicUsize = AtomicUsize::new(0);
+
+/// A test's own value for the frame shape, so a case that sets it is not drawn
+/// by every other case running beside it.
+#[cfg(test)]
+#[derive(Default)]
+struct Forced<T>(std::cell::Cell<Option<T>>);
+
+#[cfg(test)]
+impl<T: Copy> Forced<T> {
+    fn get(&self) -> Option<T> {
+        self.0.get()
+    }
+
+    fn set(&self, value: Option<T>) {
+        self.0.set(value);
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static RGB_TEST: Forced<bool> = Forced::default();
+    static BORDER_TEST: Forced<usize> = Forced::default();
+}
+
+/// The names `/set border` takes, in the order it cycles them.
+pub const BORDER_NAMES: [&str; 4] = ["rounded", "square", "double", "thick"];
+
+/// The frame every panel is drawn with, by name.
+pub fn border_name() -> &'static str {
+    BORDER_NAMES[border_index()]
+}
+
+/// The frame's index in `BORDER_NAMES`.
+pub fn border_index() -> usize {
+    #[cfg(test)]
+    if let Some(forced) = BORDER_TEST.with(Forced::get) {
+        return forced;
+    }
+    BORDER.load(Ordering::Relaxed).min(BORDER_NAMES.len() - 1)
+}
+
+/// Choose the frame shape by name; `false` when the name is unknown.
+pub fn set_border(name: &str) -> bool {
+    let name = name.trim();
+    match BORDER_NAMES
+        .iter()
+        .position(|known| known.eq_ignore_ascii_case(name))
+    {
+        Some(index) => {
+            // A test keeps the switch on its own thread; see `Forced`.
+            #[cfg(test)]
+            BORDER_TEST.with(|cell| cell.set(Some(index)));
+            #[cfg(not(test))]
+            BORDER.store(index, Ordering::Relaxed);
+            true
+        }
+        None => false,
+    }
+}
 /// The roles the customize screen can repaint, in the order it lists them.
 pub const CUSTOM_ROLES: [&str; 10] = [
     "accent", "accent2", "text", "muted", "dim", "code", "added", "removed", "warning", "error",
@@ -386,13 +452,21 @@ pub fn by_name(name: &str) -> Option<usize> {
 
 /// Activate the named theme; `false` when the name is unknown.
 pub fn set(name: &str) -> bool {
+    let name = name.trim();
     if name.eq_ignore_ascii_case("auto") {
+        set_rgb(false);
         AUTO.store(true, Ordering::Relaxed);
+        return true;
+    }
+    if name.eq_ignore_ascii_case("rgb") {
+        AUTO.store(false, Ordering::Relaxed);
+        set_rgb(true);
         return true;
     }
     match by_name(name) {
         Some(index) => {
             AUTO.store(false, Ordering::Relaxed);
+            set_rgb(false);
             INDEX.store(index, Ordering::Relaxed);
             true
         }
@@ -404,13 +478,29 @@ pub fn set(name: &str) -> bool {
 /// draw call stays lock-free while the backdrop drifts through the day; a
 /// static theme costs one atomic load and a copy.
 pub fn current() -> Theme {
-    let mut theme = if AUTO.load(Ordering::Relaxed) {
+    let mut theme = if rgb() {
+        let phase = phase();
+        let role = |index: usize| rgb_role(index, phase);
+        Theme {
+            muted: role(3),
+            dim: role(4),
+            accent: role(0),
+            accent2: role(1),
+            error: role(9),
+            added: role(6),
+            removed: role(7),
+            warning: role(8),
+            text: role(2),
+            code: role(5),
+        }
+    } else if AUTO.load(Ordering::Relaxed) {
         auto_at(local_hour(), weather::current())
     } else {
         THEMES[INDEX.load(Ordering::Relaxed)].1
     };
     // The customize screen's overrides land on top of whichever palette is
-    // active, `auto` included: a saved accent survives the clock.
+    // active, `auto` and `rgb` included: a saved accent survives the clock,
+    // and a role the user painted themselves stays painted.
     for (slot, stored) in CUSTOM.iter().enumerate() {
         let packed = stored.load(Ordering::Relaxed);
         if packed == 0 {
@@ -435,16 +525,20 @@ pub fn current() -> Theme {
 
 /// Name of the active theme.
 pub fn current_name() -> &'static str {
-    if AUTO.load(Ordering::Relaxed) {
+    if rgb() {
+        "rgb"
+    } else if AUTO.load(Ordering::Relaxed) {
         "auto"
     } else {
         THEMES[INDEX.load(Ordering::Relaxed)].0
     }
 }
 
-/// Every name `/set theme` accepts: `auto` first, then the built-in palettes.
+/// Every name `/set theme` accepts: `auto` and `rgb` first, then the built-in
+/// palettes.
 pub fn list() -> Vec<&'static str> {
     std::iter::once("auto")
+        .chain(std::iter::once("rgb"))
         .chain(THEMES.iter().map(|(name, _)| *name))
         .collect()
 }
@@ -594,7 +688,7 @@ fn mix(from: Rgb, to: Rgb, t: f32) -> Rgb {
     (step(from.0, to.0), step(from.1, to.1), step(from.2, to.2))
 }
 
-fn rgb(from: Rgb) -> Color {
+fn rgb_color(from: Rgb) -> Color {
     Color::Rgb(from.0, from.1, from.2)
 }
 
@@ -653,12 +747,125 @@ fn bracket(hour: f32) -> (&'static Key, &'static Key, f32) {
     (low, high, t)
 }
 
+/// How one role reads in RGB mode: `(saturation, value)` in 0..=1, and the
+/// point on the wheel, in degrees, it sits at. Text keeps a low saturation and
+/// a high value so a rainbow screen is still a readable one, and the quiet
+/// roles stay quiet instead of every glyph shouting at full brightness.
+const RGB_TONES: [(f32, f32, f32); 10] = [
+    // accent: the loudest color on screen
+    (0.88, 1.00, 0.0),
+    // accent2: a quarter of the wheel away, so the gradient across a title
+    // still reads as two colors
+    (0.88, 1.00, 90.0),
+    // text: bright, barely tinted
+    (0.30, 1.00, 180.0),
+    // muted
+    (0.70, 0.72, 43.0),
+    // dim: the backdrop rails and rules
+    (0.80, 0.45, 223.0),
+    // code
+    (0.72, 0.96, 270.0),
+    // added
+    (0.80, 0.95, 119.0),
+    // removed
+    (0.80, 0.95, 29.0),
+    // warning
+    (0.85, 0.95, 209.0),
+    // error
+    (0.85, 0.95, 331.0),
+];
+
+/// A color at `hue` degrees round the wheel, `saturation` and `value` in 0..=1.
+fn hsv(hue: f32, saturation: f32, value: f32) -> Color {
+    let hue = hue.rem_euclid(360.0);
+    let saturation = saturation.clamp(0.0, 1.0);
+    let value = value.clamp(0.0, 1.0);
+    let chroma = value * saturation;
+    let second = chroma * (1.0 - ((hue / 60.0) % 2.0 - 1.0).abs());
+    let (r, g, b) = match hue as u32 / 60 {
+        0 => (chroma, second, 0.0),
+        1 => (second, chroma, 0.0),
+        2 => (0.0, chroma, second),
+        3 => (0.0, second, chroma),
+        4 => (second, 0.0, chroma),
+        _ => (chroma, 0.0, second),
+    };
+    let lift = value - chroma;
+    let byte = |channel: f32| ((channel + lift) * 255.0).round().clamp(0.0, 255.0) as u8;
+    Color::Rgb(byte(r), byte(g), byte(b))
+}
+
+/// The frame shape every panel draws its border with.
+pub fn border() -> ratatui::widgets::BorderType {
+    match border_index() {
+        1 => ratatui::widgets::BorderType::Plain,
+        2 => ratatui::widgets::BorderType::Double,
+        3 => ratatui::widgets::BorderType::Thick,
+        _ => ratatui::widgets::BorderType::Rounded,
+    }
+}
+
+/// Frames in one full turn of the RGB wheel.
+pub const RGB_TURN: usize = 150;
+
+/// One role's color in RGB mode at `phase` frames. Each role sits at its own
+/// point on the wheel and the whole wheel turns, so two roles never share a hue
+/// and the palette keeps moving while the mode is on.
+pub fn rgb_role(index: usize, phase: usize) -> Color {
+    let (saturation, value, offset) = RGB_TONES[index.min(RGB_TONES.len() - 1)];
+    // At the 100ms idle tick a turn takes 15 seconds: fast enough to read as
+    // cycling, slow enough that no color flickers past.
+    let walk = (phase % RGB_TURN) as f32 * (360.0 / RGB_TURN as f32);
+    hsv(offset + walk, saturation, value)
+}
+
+/// Whether RGB mode is on: every role walks the hue wheel.
+pub fn rgb() -> bool {
+    #[cfg(test)]
+    if let Some(forced) = RGB_TEST.with(Forced::get) {
+        return forced;
+    }
+    RGB.load(Ordering::Relaxed)
+}
+
+/// Turn the rainbow off for every other setting: `set` calls this before it
+/// switches to `auto` or a palette.
+fn set_rgb(on: bool) {
+    // A test keeps the switch on its own thread; see `Forced`.
+    #[cfg(test)]
+    RGB_TEST.with(|cell| cell.set(Some(on)));
+    #[cfg(not(test))]
+    RGB.store(on, Ordering::Relaxed);
+}
+
+/// One frame is about to be drawn: step the RGB walk. Nothing moves while RGB
+/// mode is off, so a static palette costs one atomic load here.
+pub fn advance_frame() {
+    if rgb() {
+        FRAMES.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// The phase the RGB walk is on.
+pub fn phase() -> usize {
+    FRAMES.load(Ordering::Relaxed)
+}
+
+/// The palette, the RGB walk and the frame shape are process-wide, and the
+/// test harness runs cases in parallel: a test that changes one takes this
+/// first, so it observes its own change and no other case is drawn with it.
+#[cfg(test)]
+pub fn lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// The `auto` palette at a fractional local hour. Weather only grays the
 /// colors: diff and warning colors keep their meaning.
 fn auto_at(hour: f32, weather: Weather) -> Theme {
     let (low, high, t) = bracket(hour);
     let g = cover(weather).gray;
-    let blend = |a: Rgb, b: Rgb| rgb(gray(mix(a, b, t), g));
+    let blend = |a: Rgb, b: Rgb| rgb_color(gray(mix(a, b, t), g));
     Theme {
         muted: blend(low.muted, high.muted),
         dim: blend(low.dim, high.dim),
@@ -705,7 +912,7 @@ fn sun_at(hour: f32) -> Option<Sun> {
     Some(Sun {
         x: 0.1 + 0.8 * day,
         y: 0.82 - 0.5 * height,
-        color: rgb(mix((150, 140, 112), (176, 92, 52), 1.0 - height)),
+        color: rgb_color(mix((150, 140, 112), (176, 92, 52), 1.0 - height)),
         strength: (50.0 * height.sqrt()).round() as usize,
     })
 }
@@ -715,7 +922,8 @@ fn sky_at(hour: f32, weather: Weather) -> Sky {
     let (low, high, t) = bracket(hour);
     let cover = cover(weather);
     let stars = f32::from(low.stars) + (f32::from(high.stars) - f32::from(low.stars)) * t;
-    let tint = |a: Rgb, b: Rgb| rgb(mix(gray(mix(a, b, t), cover.gray), cover.lean, cover.push));
+    let tint =
+        |a: Rgb, b: Rgb| rgb_color(mix(gray(mix(a, b, t), cover.gray), cover.lean, cover.push));
     Sky {
         top: tint(low.top, high.top),
         horizon: tint(low.horizon, high.horizon),
@@ -860,6 +1068,7 @@ mod tests {
     /// wheel instead of guessing channels, and the map round-trips.
     #[test]
     fn the_customize_overrides_paint_over_the_palette() {
+        let _guard = lock();
         assert!(set("dark"));
         load_custom(&std::collections::BTreeMap::new());
         let before = current().accent;
@@ -888,6 +1097,7 @@ mod tests {
 
     #[test]
     fn names_resolve_case_insensitively() {
+        let _guard = lock();
         assert_eq!(by_name("GRUVBOX"), by_name("gruvbox"));
         assert_eq!(by_name("tokyo"), by_name("Tokyo"));
         assert!(by_name("nope").is_none());

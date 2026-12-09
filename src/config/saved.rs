@@ -108,6 +108,13 @@ pub(super) struct SavedConfig {
     /// Endpoint chat-mode requests go to; absent means the provider's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) chat_url: Option<String>,
+    /// The animation level the user pinned: `auto`, `full`, `calm` or `still`.
+    /// Absent means `auto`, where the frame cost decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) motion: Option<String>,
+    /// The frame shape every panel draws its border with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) border: Option<String>,
 }
 
 fn auto_compact_default() -> bool {
@@ -170,6 +177,8 @@ impl SavedConfig {
             music: false,
             image_url: None,
             chat_url: None,
+            motion: None,
+            border: None,
         }
     }
 }
@@ -909,6 +918,34 @@ pub(crate) fn save_theme(path: &Path, value: &str) -> Result<()> {
     update_saved(path, |saved| saved.theme = Some(value.to_owned()))
 }
 
+/// Store the pinned animation level, in place.
+pub(crate) fn save_motion(path: &Path, value: &str) -> Result<()> {
+    update_saved(path, |saved| saved.motion = Some(value.to_owned()))
+}
+
+/// The animation level saved with `/settings`, `auto` when none was.
+pub(crate) fn load_motion(path: &Path) -> String {
+    load_saved(path)
+        .ok()
+        .flatten()
+        .and_then(|saved| saved.motion)
+        .unwrap_or_else(|| "auto".to_owned())
+}
+
+/// Store the frame shape, in place.
+pub(crate) fn save_border(path: &Path, value: &str) -> Result<()> {
+    update_saved(path, |saved| saved.border = Some(value.to_owned()))
+}
+
+/// The frame shape saved with `/settings`, `rounded` when none was.
+pub(crate) fn load_border(path: &Path) -> String {
+    load_saved(path)
+        .ok()
+        .flatten()
+        .and_then(|saved| saved.border)
+        .unwrap_or_else(|| "rounded".to_owned())
+}
+
 /// The color overrides saved by the customize screen.
 pub(crate) fn load_custom_theme(path: &Path) -> BTreeMap<String, [u8; 3]> {
     load_saved(path)
@@ -966,21 +1003,54 @@ pub(crate) fn save_last_seen_version(path: &Path, version: &str) -> Result<()> {
 }
 
 pub(super) fn load_saved(path: &Path) -> Result<Option<SavedConfig>> {
-    let load_path = if path.exists() {
-        path.to_path_buf()
-    } else {
-        let temporary = path.with_extension("tmp");
-        let backup = path.with_extension("bak");
-        if temporary.exists() {
-            temporary
-        } else if backup.exists() {
-            backup
-        } else {
-            return Ok(None);
+    /// The file a load reads: the config itself, or the temporary or backup a
+    /// save left behind if the swap was interrupted.
+    fn candidate(path: &Path) -> Option<std::path::PathBuf> {
+        if path.exists() {
+            return Some(path.to_path_buf());
         }
+        let temporary = path.with_extension("tmp");
+        if temporary.exists() {
+            return Some(temporary);
+        }
+        let backup = path.with_extension("bak");
+        if backup.exists() {
+            return Some(backup);
+        }
+        None
+    }
+    // A fresh install has nothing saved, and answering that must not wait.
+    let Some(mut load_path) = candidate(path) else {
+        return Ok(None);
     };
-    let source = fs::read_to_string(&load_path)
-        .with_context(|| format!("reading {}", load_path.display()))?;
+    // A save swaps the file out for a moment (it is renamed aside, the new one
+    // renamed in), so a read that started between the two can find the file
+    // gone. A few short retries ride that out instead of failing the load.
+    let mut source = None;
+    for attempt in 0..8 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(5 * attempt));
+            if let Some(found) = candidate(path) {
+                load_path = found;
+            }
+        }
+        match fs::read_to_string(&load_path) {
+            Ok(text) => {
+                source = Some(text);
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(error).with_context(|| format!("reading {}", load_path.display()));
+            }
+        }
+    }
+    // Every attempt found the file gone: a writer is mid-swap and has the old
+    // file aside under a name this load did not look for, so there is nothing
+    // to report yet.
+    let Some(source) = source else {
+        return Ok(None);
+    };
     let saved: SavedConfig =
         serde_json::from_str(&source).with_context(|| format!("parsing {}", path.display()))?;
     if saved.version != CONFIG_VERSION {
@@ -1055,7 +1125,10 @@ fn replace(temporary: &Path, path: &Path) -> std::io::Result<()> {
     if !path.exists() {
         return fs::rename(temporary, path);
     }
-    let backup = path.with_extension("bak");
+    // The backup needs its own name for the same reason the temporary does:
+    // two writers sharing one `config.bak` let each remove the other's
+    // backup mid-swap, which failed the save.
+    let backup = unique_backup_path(path);
     let _ = fs::remove_file(&backup);
     fs::rename(path, &backup)?;
     match fs::rename(temporary, path) {
@@ -1070,6 +1143,16 @@ fn replace(temporary: &Path, path: &Path) -> std::io::Result<()> {
     }
 }
 
+/// A backup name no other write is using: `<name>.bak.<pid>.<n>`.
+#[cfg(windows)]
+fn unique_backup_path(path: &Path) -> PathBuf {
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let write = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut name = path.file_stem().unwrap_or_default().to_os_string();
+    name.push(format!(".bak.{}.{write}", std::process::id()));
+    path.with_file_name(name)
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -1080,6 +1163,35 @@ mod tests {
         load_endpoint_secret, load_saved, rename_custom_provider, save_connection,
         save_reasoning_effort, save_system_prompt, slug_provider_name, update_model_context_window,
     };
+
+    /// The appearance settings added for `/settings`: a pinned animation level
+    /// and the frame shape round-trip through the file, and a config that never
+    /// chose keeps the defaults.
+    #[test]
+    fn the_pinned_animation_and_frame_shape_round_trip() {
+        let dir = crate::temp::unique_dir("yopes-appearance-settings");
+        let path = dir.join("config.json");
+
+        // A config nobody touched has no opinion: `auto` and `rounded`.
+        assert_eq!(super::load_motion(&path), "auto");
+        assert_eq!(super::load_border(&path), "rounded");
+
+        super::save_motion(&path, "calm").unwrap();
+        super::save_border(&path, "double").unwrap();
+        assert_eq!(super::load_motion(&path), "calm");
+        assert_eq!(super::load_border(&path), "double");
+
+        // The values sit in the file under their own keys, so a hand-edited
+        // config reads back the same way.
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("\"motion\": \"calm\""), "{raw}");
+        assert!(raw.contains("\"border\": \"double\""), "{raw}");
+
+        // Writing one leaves the other alone.
+        super::save_motion(&path, "auto").unwrap();
+        assert_eq!(super::load_border(&path), "double");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn old_custom_configs_default_to_chat_and_keep_auth_without_protocol_field() {
@@ -1397,6 +1509,20 @@ mod tests {
             })
             .count();
         assert_eq!(leftovers, 0);
+        // And no backup left behind either: the swap gives each writer its own
+        // backup name, so none of them can be orphaned by another's cleanup.
+        let backups = fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .contains("yopes-race-test-")
+                    && entry.file_name().to_string_lossy().contains(".bak.")
+            })
+            .count();
+        assert_eq!(backups, 0);
         let _ = fs::remove_file(&path);
     }
 

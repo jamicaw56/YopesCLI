@@ -98,6 +98,10 @@ async fn run() -> Result<()> {
     // Colors customized in `/settings` ride on top of whichever palette is
     // active, so they load after the name does.
     crate::theme::load_custom(&config::load_custom_theme(&config.config_path));
+    // The frame shape and a pinned animation level are saved settings too, and
+    // both are read by every draw call.
+    crate::theme::set_border(&config::load_border(&config.config_path));
+    crate::perf::pin_by_name(&config::load_motion(&config.config_path));
     // One place for proxy, extra roots, HTTP version and extra headers: every
     // client built after this honors them.
     crate::net::configure(

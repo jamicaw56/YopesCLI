@@ -106,7 +106,7 @@ pub(super) fn dialog(frame: &mut Frame, popup: Rect, title: &str, hints: &str) -
     shadow(frame, popup);
     frame.render_widget(Clear, popup);
     let block = Block::bordered()
-        .border_type(BorderType::Rounded)
+        .border_type(crate::theme::border())
         .border_style(Style::default().fg(accent()))
         .style(Style::default().bg(surface(10)))
         .title_top(Line::from(gradient(

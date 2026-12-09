@@ -62,7 +62,7 @@ pub(super) fn draw_approval(
     approval.popup_area.set(popup);
     let has_command = tools::command_text(&approval.call).is_some();
     let block = Block::bordered()
-        .border_type(BorderType::Rounded)
+        .border_type(crate::theme::border())
         .border_style(border)
         .title_top(Line::from(vec![
             Span::styled(

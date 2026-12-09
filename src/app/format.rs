@@ -32,28 +32,11 @@ pub fn format_context(tokens: u64) -> String {
 }
 
 /// Dollars per million tokens, `(input, output)`, for the common models when
-/// the provider catalog has no price. `None` means the price is unknown: the
-/// session counter shows a dash instead of inventing a bill.
+/// the provider catalog has no price. This is the built-in table `src/models`
+/// owns, shared with the `/stats` cost column so the header and the ledger
+/// never disagree about what a model costs.
 pub(super) fn known_model_price(model: &str) -> Option<(f64, f64)> {
-    let model = model.to_ascii_lowercase();
-    let table: [(&str, f64, f64); 8] = [
-        ("gpt-4o-mini", 0.15, 0.60),
-        ("gpt-4o", 2.50, 10.0),
-        ("gpt-4.1", 2.00, 8.00),
-        ("o3", 2.00, 8.00),
-        ("o4-mini", 1.10, 4.40),
-        ("claude-3-5-sonnet", 3.00, 15.0),
-        ("claude-3-5-haiku", 0.80, 4.00),
-        ("deepseek", 0.27, 1.10),
-    ];
-    // Longest match wins so `gpt-4o-mini` does not bill as `gpt-4o`.
-    let mut best: Option<(&str, f64, f64)> = None;
-    for (name, input, output) in table {
-        if model.contains(name) && best.is_none_or(|(seen, _, _)| name.len() > seen.len()) {
-            best = Some((name, input, output));
-        }
-    }
-    best.map(|(_, input, output)| (input, output))
+    crate::models::price(model)
 }
 
 /// Session spend as `$0.0000`, priced from the active model. A model with no
@@ -72,8 +55,12 @@ pub fn format_cost(
         return "free".to_owned();
     }
     let dollars = (prompt_tokens as f64 * input + completion_tokens as f64 * output) / 1_000_000.0;
-    // Small sessions cost fractions of a cent, so keep four decimals until it
-    // is worth showing cents.
+    format_dollars(dollars)
+}
+
+/// A dollar amount as `$0.4321` below a dollar and `$12.34` above it: a small
+/// session costs fractions of a cent, and cents alone would read `$0.00`.
+pub fn format_dollars(dollars: f64) -> String {
     if dollars < 1.0 {
         format!("${dollars:.4}")
     } else {

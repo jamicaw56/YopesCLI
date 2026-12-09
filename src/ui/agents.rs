@@ -88,7 +88,7 @@ pub(super) fn draw_agents_sidebar(frame: &mut Frame, app: &mut App, area: Rect) 
         format!(" agents {running} running ")
     };
     let block = Block::bordered()
-        .border_type(BorderType::Rounded)
+        .border_type(crate::theme::border())
         .border_style(Style::default().fg(dim()))
         .title_top(Line::styled(
             // The badge truncates to the box: a title longer than the
@@ -160,7 +160,7 @@ pub(super) fn draw_agents_viewer(frame: &mut Frame, app: &mut App, area: Rect) {
         ));
     }
     let block = Block::bordered()
-        .border_type(BorderType::Rounded)
+        .border_type(crate::theme::border())
         .style(Style::default().bg(surface(10)))
         .border_style(Style::default().fg(match agent.status() {
             crate::app::SubagentStatus::Running => accent(),
@@ -284,7 +284,7 @@ pub(super) fn draw_agents_picker(frame: &mut Frame, app: &App, picker: &ListPick
         format!(" · {}", picker.filter)
     };
     let block = Block::bordered()
-        .border_type(BorderType::Rounded)
+        .border_type(crate::theme::border())
         .border_style(Style::default().fg(dim()))
         .title_top(Line::styled(
             format!(" agents{filter_field} "),

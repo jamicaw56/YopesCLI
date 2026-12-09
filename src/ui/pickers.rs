@@ -55,7 +55,7 @@ pub(super) fn draw_model_picker(frame: &mut Frame, app: &App, picker: &ListPicke
     ]);
 
     let block = Block::bordered()
-        .border_type(BorderType::Rounded)
+        .border_type(crate::theme::border())
         .border_style(Style::default().fg(dim()))
         .style(Style::default().bg(surface(10)))
         .padding(Padding::new(2, 2, 0, 0))
@@ -186,7 +186,7 @@ pub(super) fn draw_session_picker(frame: &mut Frame, app: &App, picker: &ListPic
         .map(|(loaded, total)| format!(" · {LIVE_DOT} loading {loaded}/{total}"))
         .unwrap_or_default();
     let block = Block::bordered()
-        .border_type(BorderType::Rounded)
+        .border_type(crate::theme::border())
         .border_style(Style::default().fg(dim()))
         .style(Style::default().bg(surface(10)))
         .padding(Padding::new(2, 2, 0, 0))
@@ -303,7 +303,7 @@ pub(super) fn draw_revert_picker(frame: &mut Frame, app: &App, picker: &ListPick
         format!(" · {}", picker.filter)
     };
     let block = Block::bordered()
-        .border_type(BorderType::Rounded)
+        .border_type(crate::theme::border())
         .border_style(Style::default().fg(dim()))
         .style(Style::default().bg(surface(10)))
         .padding(Padding::new(2, 2, 0, 0))
@@ -373,7 +373,7 @@ pub(super) fn draw_timeline_picker(frame: &mut Frame, app: &App, picker: &ListPi
         format!(" · {}", picker.filter)
     };
     let block = Block::bordered()
-        .border_type(BorderType::Rounded)
+        .border_type(crate::theme::border())
         .border_style(Style::default().fg(dim()))
         .style(Style::default().bg(surface(10)))
         .padding(Padding::new(2, 2, 0, 0))
@@ -454,7 +454,7 @@ pub(super) fn draw_palette(frame: &mut Frame, app: &App, palette: &[Suggestion],
         area.height,
     );
     let block = Block::bordered()
-        .border_type(BorderType::Rounded)
+        .border_type(crate::theme::border())
         .border_style(Style::default().fg(dim()))
         .style(Style::default().bg(surface(10)))
         .padding(Padding::new(2, 2, 0, 0))

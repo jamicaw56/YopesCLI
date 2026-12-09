@@ -576,6 +576,8 @@ impl App {
                 match key.as_str() {
                     "tools" | "permission" | "permissions" => self.set_tools_mode(&value),
                     "theme" => self.set_theme(&value),
+                    "border" | "frame" => self.set_border(&value),
+                    "motion" | "animation" => self.set_motion(&value),
                     "weather" => self.set_weather(&value),
                     "system" | "prompt" => self.set_custom_system_prompt(&value),
                     "effort" | "reasoning" => self.set_effort(&value),
@@ -920,6 +922,61 @@ impl App {
         } else {
             self.error(format!("Usage: /set theme <{}>", crate::theme::names()));
         }
+    }
+
+    /// `/set border [rounded|square|double|thick]`: the shape every panel's
+    /// frame is drawn with.
+    pub(crate) fn set_border(&mut self, value: &str) {
+        let value = value.trim().to_ascii_lowercase();
+        if value.is_empty() {
+            self.info(format!(
+                "Frame style: {} · /set border <{}>",
+                crate::theme::border_name(),
+                crate::theme::BORDER_NAMES.join(" · ")
+            ));
+            return;
+        }
+        if !crate::theme::set_border(&value) {
+            self.error(format!(
+                "Usage: /set border <{}>, not `{value}`",
+                crate::theme::BORDER_NAMES.join(" · ")
+            ));
+            return;
+        }
+        if let Err(error) = config::save_border(&self.config_path, crate::theme::border_name()) {
+            self.error(format!("Could not save the frame style: {error:#}"));
+            return;
+        }
+        self.info(format!("Frame style: {}", crate::theme::border_name()));
+    }
+
+    /// `/set motion [auto|full|calm|still]`: how much of a frame may move. The
+    /// frame-cost governor picks on its own under `auto`.
+    pub(crate) fn set_motion(&mut self, value: &str) {
+        let value = value.trim().to_ascii_lowercase();
+        if value.is_empty() {
+            self.info(format!(
+                "Animation: {} · /set motion <{}>",
+                crate::perf::pin_name(),
+                crate::perf::motion_choices().join(" · ")
+            ));
+            return;
+        }
+        if !crate::perf::pin_by_name(&value) {
+            self.error(format!(
+                "Usage: /set motion <{}>, not `{value}`",
+                crate::perf::motion_choices().join(" · ")
+            ));
+            return;
+        }
+        if let Err(error) = config::save_motion(&self.config_path, crate::perf::pin_name()) {
+            self.error(format!("Could not save the animation level: {error:#}"));
+            return;
+        }
+        self.info(format!(
+            "Animation: {} · auto lets the frame cost decide",
+            crate::perf::pin_name()
+        ));
     }
 
     /// `/set http2 [on|off]`: whether provider clients may speak HTTP/2.
@@ -2812,6 +2869,14 @@ pub(crate) mod tests {
         assert!(app.ticker_wanted(), "the send flash animates");
         app.spinner = app.spinner.wrapping_add(6);
         assert!(!app.ticker_wanted(), "the flash ends after a few ticks");
+
+        // RGB mode's hue turns once per frame, so an idle session keeps
+        // drawing while it is on — otherwise the rainbow would freeze.
+        let _guard = crate::theme::lock();
+        assert!(crate::theme::set("rgb"));
+        assert!(app.ticker_wanted(), "the rgb walk needs frames");
+        assert!(crate::theme::set("dark"));
+        assert!(!app.ticker_wanted(), "a palette lets the idle session rest");
     }
 
     #[test]

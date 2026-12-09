@@ -17,7 +17,7 @@ pub(super) fn draw_music_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
 
     let focused = app.music.focused;
     let block = Block::bordered()
-        .border_type(BorderType::Rounded)
+        .border_type(crate::theme::border())
         .style(Style::default().bg(blend(backdrop_base(&crate::theme::current()), accent(), 4)))
         .border_style(Style::default().fg(if focused { accent() } else { dim() }))
         .title_top(Line::styled(

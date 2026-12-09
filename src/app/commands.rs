@@ -8,7 +8,7 @@
 pub(crate) const EFFORT_CHOICES: &str = "Usage: /set effort off|none|low|medium|high|max";
 
 /// The keys `/set` accepts, so an unknown one can list them.
-pub(crate) const SET_KEYS: &str = "tools, theme, weather, system, compact, effort, discord, music, image-endpoint, \
+pub(crate) const SET_KEYS: &str = "tools, theme, border, motion, weather, system, compact, effort, discord, music, image-endpoint, \
      chat-endpoint, http2, proxy, ca, header";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -201,7 +201,9 @@ fn argument_words(command: &str, words: &[&str]) -> Vec<(String, &'static str)> 
     match (command, words) {
         ("/set", []) => list(&[
             ("tools", "Permission mode for tool calls"),
-            ("theme", "Color palette"),
+            ("theme", "Color palette, including rgb"),
+            ("border", "Frame style: rounded, square, double or thick"),
+            ("motion", "Animation level: auto, full, calm or still"),
             (
                 "weather",
                 "Rain, clouds and sun in theme auto: /set weather <city>",
@@ -561,6 +563,8 @@ mod tests {
             vec![
                 "tools",
                 "theme",
+                "border",
+                "motion",
                 "weather",
                 "system",
                 "compact",

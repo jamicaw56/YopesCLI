@@ -135,7 +135,7 @@ pub(super) fn draw_composer(frame: &mut Frame, app: &mut App, area: Rect) {
         accent2()
     };
     let block = Block::bordered()
-        .border_type(BorderType::Rounded)
+        .border_type(crate::theme::border())
         .border_style(Style::default().fg(border))
         .style(Style::default().bg(bg))
         .padding(Padding::new(2, 2, 0, 0));

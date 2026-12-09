@@ -6,6 +6,16 @@ const CONTINUATION_PROMPT: &str = "Continue exactly where you stopped. Do not re
 already wrote; pick up mid-sentence if that is where the reply was cut.";
 
 impl App {
+    /// Fold one finished request's billed tokens into the session total and
+    /// into the machine-wide ledger `/stats` reads, under the model that spent
+    /// them — the model is what lets the ledger turn tokens into dollars. A
+    /// capped reply is billed too, so both paths go through here.
+    fn account_usage(&mut self, prompt: u64, completion: u64) {
+        self.spent_prompt_tokens = self.spent_prompt_tokens.saturating_add(prompt);
+        self.spent_completion_tokens = self.spent_completion_tokens.saturating_add(completion);
+        crate::usage::record(self.backend.model(), prompt, completion);
+    }
+
     /// The stream is producing again, so the failure it recovered from stops
     /// being news: the footer's retry line and error notice go, and the
     /// provider-error block a failed attempt left in the transcript is dropped
@@ -203,12 +213,7 @@ impl App {
                 self.finish_reasoning();
                 // Fold this request's billed tokens into the session total.
                 if let Some((prompt, completion)) = self.active.as_ref().and_then(|a| a.usage) {
-                    self.spent_prompt_tokens = self.spent_prompt_tokens.saturating_add(prompt);
-                    self.spent_completion_tokens =
-                        self.spent_completion_tokens.saturating_add(completion);
-                    // The same numbers go into the machine-wide ledger `/stats`
-                    // reads, so the totals outlive this session.
-                    crate::usage::record(prompt, completion);
+                    self.account_usage(prompt, completion);
                 }
                 // A finished compaction folds the summary in, then the queued
                 // turn starts against the now-small history.
@@ -413,9 +418,7 @@ impl App {
                 // A capped reply is still billed: fold this request's usage
                 // into the session total before the active request drops.
                 if let Some((prompt, completion)) = self.active.as_ref().and_then(|a| a.usage) {
-                    self.spent_prompt_tokens = self.spent_prompt_tokens.saturating_add(prompt);
-                    self.spent_completion_tokens =
-                        self.spent_completion_tokens.saturating_add(completion);
+                    self.account_usage(prompt, completion);
                 }
                 let compacting = self
                     .active

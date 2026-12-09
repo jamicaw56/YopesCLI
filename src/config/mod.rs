@@ -24,11 +24,12 @@ use crate::credentials;
 pub use cli::{Cli, Command};
 pub(crate) use saved::{
     clear_headers, delete_custom_provider, delete_saved_model, disconnect_provider, enable_discord,
-    last_seen_version, load_connected_providers, load_custom_providers, load_custom_theme,
-    load_discord_client_id, load_endpoint_models, load_endpoint_secret, load_network, load_weather,
-    rename_custom_provider, save_auto_compact, save_ca_bundle, save_chat_url, save_connection,
-    save_custom_theme, save_diff_sides, save_discord_client_id, save_endpoint_secret, save_headers,
-    save_http2, save_image_url, save_last_seen_version, save_model, save_music, save_permission,
+    last_seen_version, load_border, load_connected_providers, load_custom_providers,
+    load_custom_theme, load_discord_client_id, load_endpoint_models, load_endpoint_secret,
+    load_motion, load_network, load_weather, rename_custom_provider, save_auto_compact,
+    save_border, save_ca_bundle, save_chat_url, save_connection, save_custom_theme,
+    save_diff_sides, save_discord_client_id, save_endpoint_secret, save_headers, save_http2,
+    save_image_url, save_last_seen_version, save_model, save_motion, save_music, save_permission,
     save_proxy, save_reasoning_effort, save_system_prompt, save_theme, save_weather,
     update_endpoint_models, update_model_context_window,
 };

@@ -57,7 +57,10 @@ pub(crate) use delegate::{
 };
 pub(crate) use input::Input;
 pub(crate) use pickers::{ListPicker, ModelChoice, ModelRow, SessionEntry};
+/// The top-level rows, for the tests that walk every screen.
+#[cfg(test)]
 pub(crate) use settings::SETTING_ROWS;
+pub(crate) use settings::SettingsPage;
 
 #[cfg(test)]
 pub(crate) use turn::tests::test_app;
@@ -68,7 +71,8 @@ pub(crate) use connect::state::{
     AddProviderField, ConnectStage, ConnectState, ListRow, list_row_of,
 };
 pub use format::{
-    format_bytes, format_context, format_cost, format_duration_ms, format_rtt, format_tokens,
+    format_bytes, format_context, format_cost, format_dollars, format_duration_ms, format_rtt,
+    format_tokens,
 };
 pub use mode::{Mode, ToolsMode};
 
@@ -296,15 +300,19 @@ pub struct StatsView {
     /// When the ledger was last read, so a long-open view still follows a turn
     /// that finishes behind it.
     pub loaded: std::time::Instant,
+    /// The prices the ledger is read with: the active connection's catalog
+    /// over the built-in table, keyed by normalized model id.
+    pub prices: crate::usage::Prices,
 }
 
 impl StatsView {
     /// Open the view on a fresh read of the ledger.
-    pub(crate) fn open() -> Self {
+    pub(crate) fn open(prices: crate::usage::Prices) -> Self {
         Self {
             ledger: crate::usage::load(),
             scroll: 0,
             loaded: std::time::Instant::now(),
+            prices,
         }
     }
 
@@ -393,10 +401,17 @@ pub struct App {
     pub approval: Option<ToolApproval>,
     /// Whether the `/settings` popup is open.
     pub settings_open: bool,
+    /// The `/settings` page being shown, when the user stepped into one.
+    pub settings_page: Option<SettingsPage>,
+    /// The top-level row the open page was entered from, so Esc lands on it.
+    pub settings_return: usize,
     /// Row of the `/settings` popup the arrow keys act on.
     pub settings_index: usize,
     /// Whether the customize screen opened from `/settings` is up.
     pub customize_open: bool,
+    /// Whether the settings popup was up when the editor opened, so closing the
+    /// editor returns to the page it came from.
+    pub customize_reopen: bool,
     /// Role of `crate::theme::CUSTOM_ROLES` the customize arrows act on.
     pub customize_index: usize,
     /// The overrides in place when the screen opened: Esc puts them back.
@@ -601,9 +616,12 @@ impl App {
             image_width: 0,
             approval: None,
             settings_open: false,
+            settings_page: None,
+            settings_return: 0,
             stats: None,
             settings_index: 0,
             customize_open: false,
+            customize_reopen: false,
             customize_index: 0,
             customize_before: Vec::new(),
             model_picker: None,
@@ -799,6 +817,22 @@ impl App {
             .then_some((self.spent_prompt_tokens, self.spent_completion_tokens))
     }
 
+    /// The prices the `/stats` ledger is read with: a price the connection's
+    /// own catalog lists wins over the built-in table, and both are keyed by
+    /// normalized model id so `openai/gpt-4o` and `gpt-4o` are one model.
+    pub(crate) fn prices(&self) -> crate::usage::Prices {
+        let mut prices = crate::usage::Prices::new();
+        for model in self.backend.saved_models() {
+            if let (Some(input), Some(output)) = (model.input_cost, model.output_cost) {
+                prices.insert(
+                    crate::models::normalize_model_id(&model.id),
+                    (input, output),
+                );
+            }
+        }
+        prices
+    }
+
     /// (in, out) tokens for the footer arrows: what is billed so far plus the
     /// request in flight, so the numbers move while the reply streams instead
     /// of jumping once the turn ends. Falls back to the billed totals when no
@@ -945,6 +979,10 @@ impl App {
             // governed frame freezes the fall (see `draw_backdrop_glyphs`), so
             // the sky stops asking for frames of its own.
             || (animated && crate::weather::current().wet())
+            // RGB mode's hue moves once per frame, so the rainbow only turns
+            // while frames keep coming. It keeps turning at `Calm` — a rainbow
+            // that holds still is just a palette — and stops at `Still`.
+            || (crate::perf::motion() < crate::perf::Motion::Still && crate::theme::rgb())
             // A forecast request is in flight: the frame that lands with the
             // answer still has to be drawn, without waiting for the minute.
             || crate::weather::fetching()

@@ -354,7 +354,7 @@ fn mockup_l_help() {
     write("15-help", &body);
 }
 
-/// `/stats`: the token ledger in the same window shape as the other modals.
+/// `/stats`: the spend ledger in the same window shape as the other modals.
 #[test]
 fn mockup_m_stats() {
     if !enabled() {

@@ -1,17 +1,19 @@
 use super::*;
 
 /// The `/settings` popup: one row per `/set` key, the current value on the
-/// right, changed with the arrow keys.
+/// right, changed with the arrow keys. A row that opens a page of its own
+/// shows an arrow and no value.
 pub(super) fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
-    // Wide enough for the longest label and value: the old fixed 54 columns
-    // cut "Customize colors" and "Reasoning effort" mid-word as soon as a long
-    // value (a chat endpoint) claimed the rest of the row.
-    let label_max = SETTING_ROWS
+    let rows = app.settings_rows();
+    // Wide enough for the longest label and value on this screen: the old
+    // fixed 54 columns cut "Customize colors" and "Reasoning effort" mid-word
+    // as soon as a long value (a chat endpoint) claimed the rest of the row.
+    let label_max = rows
         .iter()
         .map(|row| UnicodeWidthStr::width(row.label))
         .max()
         .unwrap_or(0);
-    let value_max = SETTING_ROWS
+    let value_max = rows
         .iter()
         .map(|row| UnicodeWidthStr::width(app.setting_value(row.key).as_str()))
         .max()
@@ -20,14 +22,19 @@ pub(super) fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
     let wanted = (label_max + value_max + 9) as u16;
     let width = wanted.min(area.width).max(54_u16.min(area.width));
     // Four rows of frame: two borders and the one-row padding above and below.
-    let height = (SETTING_ROWS.len() as u16).saturating_add(4);
+    let height = (rows.len() as u16).saturating_add(4);
     let popup = dialog_area(area, width, height, 24);
-    let inner = dialog(
-        frame,
-        popup,
-        "settings",
-        " ↑↓ row · ←→ change · enter customize · esc close ",
-    );
+    // The page names itself, and says that Esc goes back up instead of out.
+    let title = match app.settings_page {
+        Some(page) => format!("settings · {}", page.label().to_lowercase()),
+        None => "settings".to_owned(),
+    };
+    let hints = if app.settings_page.is_some() {
+        " ↑↓ row · ←→ change · enter type · esc back "
+    } else {
+        " ↑↓ row · ←→ change · enter open · esc close "
+    };
+    let inner = dialog(frame, popup, &title, hints);
     if inner.width == 0 || inner.height == 0 {
         return;
     }
@@ -41,7 +48,7 @@ pub(super) fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
     // selection, so no row is unreachable on a short terminal.
     let visible = usize::from(inner.height);
     let start = app.settings_index.saturating_sub(visible.saturating_sub(1));
-    for (offset, row) in SETTING_ROWS.iter().skip(start).take(visible).enumerate() {
+    for (offset, row) in rows.iter().skip(start).take(visible).enumerate() {
         let index = start + offset;
         let chosen = index == app.settings_index;
         let line = Rect::new(inner.x, inner.y + offset as u16, inner.width, 1);
@@ -59,16 +66,23 @@ pub(super) fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
         } else {
             Style::default().fg(muted())
         };
-        let arrows = if chosen { "‹ ›" } else { "   " };
+        // A page row has no value to cycle: it shows the way in instead, and
+        // the arrow stays visible on every row so a page is discoverable
+        // without stepping onto it first. The value column is padded out so
+        // every arrow lands in the same column.
+        let (value, arrows) = match row.page {
+            Some(_) => (" ".repeat(value_width), "→  "),
+            None => (
+                fit_to(&app.setting_value(row.key), value_width),
+                if chosen { "‹ ›" } else { "   " },
+            ),
+        };
         frame.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::styled(marker, Style::default().fg(glow)),
                 Span::styled(fit_to(row.label, label_width), label_style),
                 Span::styled(" ", Style::default()),
-                Span::styled(
-                    fit_to(&app.setting_value(row.key), value_width),
-                    value_style,
-                ),
+                Span::styled(value, value_style),
                 Span::styled(format!(" {arrows}"), Style::default().fg(dim())),
             ])),
             line,
@@ -202,32 +216,55 @@ mod tests {
     }
 
     /// Every label is readable in full: the window widens for the longest row
-    /// instead of cutting a name to keep a URL's columns.
+    /// instead of cutting a name to keep a value's columns.
     #[test]
     fn the_settings_popup_widens_instead_of_cutting_labels() {
         let mut app = crate::app::test_app();
         app.command("/set chat-endpoint https://ai.coffeevps.com/rp/v1");
         app.command("/settings");
-        let mut terminal = Terminal::new(TestBackend::new(78, 26)).unwrap();
-        terminal
-            .draw(|frame| crate::ui::draw(frame, &mut app))
-            .unwrap();
-        let buffer = terminal.backend().buffer();
-        let screen: String = (0..26)
-            .map(|row| {
-                (0..78)
-                    .map(|column| buffer[(column, row)].symbol().to_string())
-                    .collect::<String>()
-            })
-            .collect::<Vec<String>>()
-            .join("\n");
-        for label in ["Customize colors", "Reasoning effort", "Discord presence"] {
-            assert!(screen.contains(label), "{label} was cut: {screen}");
+        // Each row is drawn on the screen it belongs to, so a row added to a
+        // page later is covered without editing this test.
+        let screens: Vec<(Option<crate::app::SettingsPage>, &'static str)> =
+            std::iter::once((None, "Permission"))
+                .chain(
+                    [
+                        crate::app::SettingsPage::Appearance,
+                        crate::app::SettingsPage::Connection,
+                    ]
+                    .into_iter()
+                    .map(|page| (Some(page), page.rows()[0].label)),
+                )
+                .collect();
+        for (page, anchor) in screens {
+            for width in [78u16, 96] {
+                app.settings_page = page;
+                app.settings_index = 0;
+                let mut terminal = Terminal::new(TestBackend::new(width, 26)).unwrap();
+                terminal
+                    .draw(|frame| crate::ui::draw(frame, &mut app))
+                    .unwrap();
+                let buffer = terminal.backend().buffer();
+                let screen: String = (0..26)
+                    .map(|row| {
+                        (0..width)
+                            .map(|column| buffer[(column, row)].symbol().to_string())
+                            .collect::<String>()
+                    })
+                    .collect::<Vec<String>>()
+                    .join("\n");
+                let rows = page.map_or(&crate::app::SETTING_ROWS[..], |page| page.rows());
+                for label in std::iter::once(anchor).chain(rows.iter().map(|row| row.label)) {
+                    assert!(
+                        screen.contains(label),
+                        "{label} was cut at {width}: {screen}"
+                    );
+                }
+            }
         }
     }
 
-    /// The popup draws every `/set` row with its live value, and the selected
-    /// row is the one the arrows act on.
+    /// The popup draws every top-level row with its live value, and the
+    /// selected row is the one the arrows act on.
     #[test]
     fn the_settings_popup_lists_every_row_with_its_value() {
         let mut app = crate::app::test_app();
@@ -249,15 +286,48 @@ mod tests {
         assert!(screen.contains(" settings "), "{screen}");
         assert!(screen.contains("Permission"), "{screen}");
         assert!(screen.contains("Session mode"), "{screen}");
-        assert!(screen.contains("Theme"), "{screen}");
         assert!(screen.contains("Reasoning effort"), "{screen}");
         assert!(screen.contains("Auto compact"), "{screen}");
         assert!(screen.contains("Diff view"), "{screen}");
-        // The values come from the live state, not from a stale copy.
-        assert!(screen.contains(crate::theme::current_name()), "{screen}");
+        // The two pages show as rows of their own.
+        assert!(screen.contains("Appearance"), "{screen}");
+        assert!(screen.contains("Connection"), "{screen}");
         assert!(
             screen.contains("off"),
             "auto compact is off in the test app: {screen}"
         );
+    }
+
+    /// A page row opens a screen of its own, titled with the page, listing
+    /// only that page's settings with their live values.
+    #[test]
+    fn the_appearance_page_draws_its_own_rows() {
+        let mut app = crate::app::test_app();
+        app.command("/settings");
+        app.open_settings_page(crate::app::SettingsPage::Appearance);
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let screen: String = (0..24)
+            .map(|row| {
+                (0..80)
+                    .map(|column| buffer[(column, row)].symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect::<Vec<String>>()
+            .join("\n");
+        assert!(screen.contains("settings · appearance"), "{screen}");
+        assert!(screen.contains("Theme"), "{screen}");
+        assert!(screen.contains("Customize colors"), "{screen}");
+        assert!(screen.contains("Frame style"), "{screen}");
+        assert!(screen.contains("Animation"), "{screen}");
+        // The values come from the live state, not from a stale copy.
+        assert!(screen.contains(crate::theme::current_name()), "{screen}");
+        assert!(screen.contains(crate::theme::border_name()), "{screen}");
+        // The top level's rows are not on this page.
+        assert!(!screen.contains("Session mode"), "{screen}");
+        assert!(screen.contains("esc back"), "{screen}");
     }
 }

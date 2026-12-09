@@ -5,7 +5,7 @@ use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span, Text},
-    widgets::{Block, BorderType, Clear, Padding, Paragraph, Wrap},
+    widgets::{Block, Clear, Padding, Paragraph, Wrap},
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -13,8 +13,8 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use crate::{
     app::{
         App, COMMANDS, ChangeReport, ConnectStage, ConnectState, DEFAULT_CONTEXT_WINDOW, Input,
-        ListPicker, ListRow, ModelRow, NoticeKind, SETTING_ROWS, Suggestion, ToolApproval,
-        ToolsMode, format_bytes, format_context, format_rtt, format_tokens, list_row_of,
+        ListPicker, ListRow, ModelRow, NoticeKind, Suggestion, ToolApproval, ToolsMode,
+        format_bytes, format_context, format_rtt, format_tokens, list_row_of,
     },
     diff::{ChangeKind, DiffLine, FileDiff},
     perf::{self, Motion, motion},
@@ -496,6 +496,9 @@ pub(super) fn thinking_line(step: usize) -> Line<'static> {
 }
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
+    // RGB mode's hue walks one step per frame, so the rainbow moves with the
+    // ticker the same way every other animation does.
+    crate::theme::advance_frame();
     let area = frame.area();
     draw_backdrop(frame, area);
     if area.width < 28 || area.height < 8 {
@@ -989,40 +992,75 @@ fn wrapped_line_count(text: &str, width: u16) -> usize {
     text.split('\n').map(|line| wrapped_rows(line, width)).sum()
 }
 
+/// The cell width ratatui gives one grapheme; see ratatui-core's `CellWidth`.
+fn grapheme_width(grapheme: &str) -> usize {
+    let width = grapheme.width();
+    // Halfwidth katakana dakuten/handakuten are zero-width by Unicode but a
+    // cell each in a terminal, and ratatui widens them to match.
+    let marks = grapheme
+        .chars()
+        .filter(|character| matches!(character, '\u{FF9E}' | '\u{FF9F}'))
+        .count();
+    width + marks
+}
+
+/// Whether ratatui's wrapper treats a grapheme as whitespace. A zero-width
+/// space counts, a no-break space does not.
+fn grapheme_is_whitespace(grapheme: &str) -> bool {
+    grapheme == "\u{200b}" || grapheme.chars().all(char::is_whitespace) && grapheme != "\u{00a0}"
+}
+
 /// Rows ratatui's `WordWrapper { trim: false }` renders for one logical line.
 ///
-/// A port of the width bookkeeping in ratatui 0.29 `process_input`: greedy word
-/// wrap, a word longer than the width splits across rows. textwrap disagrees on
-/// exactly those cases, and the click map must match what is drawn.
+/// A port of `process_input` from ratatui-core's `reflow`: greedy word wrap,
+/// with a word longer than the width split across rows. Every caller in this
+/// crate wraps with `trim: false`, which is the only mode ported here. The
+/// transcript's scroll offset, its click map and its "N more lines" counts all
+/// come from this number, so it has to equal what `Paragraph` actually paints
+/// — a small disagreement leaves the tail floating above the prompt with blank
+/// rows under it. `wrapped_counts_match_what_the_renderer_paints` holds it to
+/// that.
 fn wrapped_rows(line: &str, width: usize) -> usize {
+    let width = width.max(1);
+    // Control characters never reach the wrapper: `Span::styled_graphemes`
+    // drops the graphemes that contain them, so they cost no width here.
+    let graphemes: Vec<&str> = line
+        .graphemes(true)
+        .filter(|grapheme| !grapheme.contains(char::is_control))
+        .collect();
     let mut rows = 0usize;
     let mut line_width = 0usize;
     let mut word_width = 0usize;
     let mut whitespace_width = 0usize;
-    // Pending whitespace is the contiguous run before the current word, so a
-    // byte range stands in for ratatui's VecDeque and skips the heap churn.
-    let mut whitespace: (usize, usize) = (0, 0);
+    // The wrapper's own buffers, kept as counts: the graphemes themselves
+    // only matter for their widths once the row count is the only question.
+    let mut pending_line = 0usize;
+    let mut pending_word = 0usize;
+    let mut pending_whitespace: std::collections::VecDeque<usize> =
+        std::collections::VecDeque::new();
     let mut non_whitespace_previous = false;
-    let mut line_has_graphemes = false;
-    let mut word_has_graphemes = false;
 
-    for (offset, grapheme) in line.grapheme_indices(true) {
-        let is_whitespace = grapheme.chars().all(char::is_whitespace);
-        let symbol_width = grapheme.width();
+    for grapheme in graphemes {
+        let is_whitespace = grapheme_is_whitespace(grapheme);
+        let symbol_width = grapheme_width(grapheme);
         if symbol_width > width {
             continue;
         }
 
         let word_found = non_whitespace_previous && is_whitespace;
         let untrimmed_overflow =
-            !line_has_graphemes && word_width + whitespace_width + symbol_width > width;
+            pending_line == 0 && word_width + whitespace_width + symbol_width > width;
         if word_found || untrimmed_overflow {
-            line_width += whitespace_width + word_width;
-            line_has_graphemes = true;
+            // `trim` is false, so the whitespace before a word always lands on
+            // the line the word is measured on.
+            pending_line += pending_whitespace.len();
+            line_width += whitespace_width;
+            pending_line += pending_word;
+            line_width += word_width;
+            pending_whitespace.clear();
             whitespace_width = 0;
             word_width = 0;
-            word_has_graphemes = false;
-            whitespace = (offset, offset);
+            pending_word = 0;
         }
 
         let line_full = line_width >= width;
@@ -1032,43 +1070,37 @@ fn wrapped_rows(line: &str, width: usize) -> usize {
             rows += 1;
             let mut remaining = width.saturating_sub(line_width);
             line_width = 0;
-            line_has_graphemes = false;
-            while whitespace.0 < whitespace.1 {
-                let head = &line[whitespace.0..whitespace.1];
-                let first = head.graphemes(true).next().unwrap();
-                if first.width() > remaining {
+            pending_line = 0;
+            // Whitespace that still fits the row that just ended is spent on
+            // it; the rest wraps to the next row.
+            while let Some(&front) = pending_whitespace.front() {
+                if front > remaining {
                     break;
                 }
-                whitespace_width -= first.width();
-                remaining -= first.width();
-                whitespace.0 += first.len();
+                whitespace_width -= front;
+                remaining -= front;
+                pending_whitespace.pop_front();
             }
-            if is_whitespace && whitespace.0 == whitespace.1 {
+            if is_whitespace && pending_whitespace.is_empty() {
                 continue;
             }
         }
 
         if is_whitespace {
             whitespace_width += symbol_width;
-            if whitespace.0 == whitespace.1 {
-                whitespace.0 = offset;
-            }
-            whitespace.1 = offset + grapheme.len();
+            pending_whitespace.push_back(symbol_width);
         } else {
             word_width += symbol_width;
-            word_has_graphemes = true;
+            pending_word += 1;
         }
         non_whitespace_previous = !is_whitespace;
     }
 
-    if !line_has_graphemes && !word_has_graphemes && whitespace.0 < whitespace.1 {
-        rows += 1;
-    }
-    line_has_graphemes = line_has_graphemes || whitespace.0 < whitespace.1 || word_has_graphemes;
-    if line_has_graphemes {
-        rows += 1;
-    }
-    rows.max(1)
+    // The rest of the line: its pending whitespace and last word. The wrapper
+    // pushes that as one final row, and pushes a single empty row when the
+    // line had nothing to paint at all.
+    let total = rows + usize::from(pending_line + pending_whitespace.len() + pending_word > 0);
+    total.max(1)
 }
 
 #[cfg(test)]
@@ -1449,6 +1481,44 @@ mod tests {
         );
     }
 
+    /// RGB mode actually reaches the frame: the drawn chrome carries the
+    /// wheel's colors, and two frames apart they differ.
+    #[test]
+    fn rgb_mode_paints_the_frame_and_moves_it() {
+        use ratatui::{Terminal, backend::TestBackend, style::Color};
+
+        // The palette is process-wide: hold it still for this case.
+        let _guard = crate::theme::lock();
+        assert!(crate::theme::set("rgb"));
+        let mut app = crate::app::test_app();
+        app.session.messages.push(Message::new(Role::User, "hello"));
+        app.session
+            .messages
+            .push(Message::new(Role::Assistant, "rainbow"));
+
+        let foregrounds = |app: &mut crate::app::App| {
+            let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+            terminal.draw(|frame| crate::ui::draw(frame, app)).unwrap();
+            let buffer = terminal.backend().buffer();
+            (0..20u16)
+                .flat_map(|row| (0..80u16).map(move |column| (column, row)))
+                .map(|(column, row)| buffer[(column, row)].fg)
+                .filter(|color| matches!(color, Color::Rgb(..)))
+                .collect::<Vec<Color>>()
+        };
+
+        let first = foregrounds(&mut app);
+        assert!(!first.is_empty(), "the chrome is painted in rgb");
+        // The wheel turns frame by frame, so the colors are not frozen.
+        let second = foregrounds(&mut app);
+        assert_ne!(first, second, "the rainbow holds still");
+
+        // A palette paints the terminal's colors again.
+        assert!(crate::theme::set("dark"));
+        let plain = foregrounds(&mut app);
+        assert_ne!(plain, second);
+    }
+
     #[test]
     fn the_workspace_line_shortens_home_to_a_tilde() {
         use super::workspace_label;
@@ -1498,8 +1568,74 @@ mod tests {
             wrapped_line_count(&"a".repeat(300), 60) + 1 + wrapped_line_count(&"b".repeat(250), 60),
             "lines add up independently"
         );
+    }
 
-        // Wide (CJK) text doubles its column count per char.
+    /// The estimate must equal what `Paragraph` paints, because the scroll
+    /// offset, the click map and the "N more lines" counts all come from it.
+    /// Whitespace-only lines are the case that used to drift: counting one
+    /// extra row per blank line scrolled past the tail and left a page of
+    /// blank rows under an expanded tool result.
+    #[test]
+    fn wrapped_counts_match_what_the_renderer_paints() {
+        use ratatui::{
+            Terminal,
+            backend::TestBackend,
+            text::Text,
+            widgets::{Paragraph, Wrap},
+        };
+
+        // Rows painted for `text`: a run of `M`s marks where it ends.
+        fn painted(text: &str, width: u16) -> usize {
+            let mut terminal = Terminal::new(TestBackend::new(width, 200)).unwrap();
+            let mut lines: Vec<Line<'static>> = text
+                .split('\n')
+                .map(|line| Line::raw(line.to_owned()))
+                .collect();
+            lines.push(Line::raw("M".repeat(40)));
+            terminal
+                .draw(|frame| {
+                    frame.render_widget(
+                        Paragraph::new(Text::from(lines)).wrap(Wrap { trim: false }),
+                        frame.area(),
+                    )
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            (0..200u16)
+                .find(|row| {
+                    (0..width)
+                        .map(|column| buffer[(column, *row)].symbol().to_string())
+                        .collect::<String>()
+                        .contains("MMMM")
+                })
+                .map_or(200, usize::from)
+        }
+
+        let shapes = [
+            String::new(),
+            " ".to_owned(),
+            "   ".to_owned(),
+            "line\n\n".to_owned(),
+            "hello".to_owned() + &" ".repeat(80),
+            "word ".repeat(40) + &" ".repeat(30),
+            " ".repeat(200),
+            "汉".repeat(40),
+            "a".repeat(200),
+        ];
+        for text in shapes {
+            for width in [20u16, 41, 80] {
+                assert_eq!(
+                    wrapped_line_count(&text, width),
+                    painted(&text, width),
+                    "text {text:?} at width {width}"
+                );
+            }
+        }
+    }
+
+    /// Wide (CJK) text doubles its column count per char.
+    #[test]
+    fn wrapped_counts_hold_for_wide_text() {
         let cjk = "汉".repeat(260);
         assert_eq!(
             wrapped_line_count(&cjk, 60),

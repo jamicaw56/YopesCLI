@@ -165,6 +165,50 @@ static KNOWN_MODELS: &[(&str, u64)] = &[
     ("step-2", 1_000_000),
 ];
 
+/// Dollars per million tokens `(in, out)` for the models whose price is worth
+/// knowing without a catalog: the snapshot baked in above carries context
+/// windows only, and a price is the one number a user cannot guess. A saved
+/// provider catalog that lists a price wins over this table — that is the
+/// price the endpoint itself quotes.
+static KNOWN_PRICES: &[(&str, f64, f64)] = &[
+    // OpenAI
+    ("gpt-4o-mini", 0.15, 0.60),
+    ("gpt-4o", 2.50, 10.0),
+    ("gpt-4.1-mini", 0.40, 1.60),
+    ("gpt-4.1", 2.00, 8.00),
+    ("o3-mini", 1.10, 4.40),
+    ("o3", 2.00, 8.00),
+    ("o4-mini", 1.10, 4.40),
+    // Anthropic
+    ("claude-3-5-haiku", 0.80, 4.00),
+    ("claude-3-5-sonnet", 3.00, 15.0),
+    ("claude-3-7-sonnet", 3.00, 15.0),
+    ("claude-haiku-4-5", 1.00, 5.00),
+    ("claude-sonnet-4", 3.00, 15.0),
+    ("claude-opus-4", 15.00, 75.0),
+    // Google
+    ("gemini-2.0-flash", 0.10, 0.40),
+    ("gemini-2.5-flash", 0.30, 2.50),
+    ("gemini-2.5-pro", 1.25, 10.0),
+    // DeepSeek: the chat family, the one every OpenRouter key serves.
+    ("deepseek", 0.27, 1.10),
+];
+
+/// Dollars per million tokens `(in, out)` for `raw`, or `None` when no price
+/// is known. `None` is the honest answer for a model this build cannot price:
+/// callers drop the bill rather than invent one.
+pub fn price(raw: &str) -> Option<(f64, f64)> {
+    let clean = normalize_model_id(raw);
+    // Longest match wins, so `gpt-4o-mini` never bills as `gpt-4o`.
+    let mut best: Option<(&str, f64, f64)> = None;
+    for (name, input, output) in KNOWN_PRICES {
+        if clean.contains(name) && best.is_none_or(|(seen, _, _)| name.len() > seen.len()) {
+            best = Some((name, *input, *output));
+        }
+    }
+    best.map(|(_, input, output)| (input, output))
+}
+
 /// Resolve context window for a given model string:
 /// 1. Exact match against known models after normalization.
 /// 2. Pattern and family fallbacks (Gemini, Claude, GPT, DeepSeek, Qwen, etc.).
@@ -319,6 +363,23 @@ mod tests {
             Some(128_000)
         );
         assert_eq!(context_window("unknown-alien-model"), None);
+    }
+
+    #[test]
+    fn prices_the_models_people_actually_run() {
+        assert_eq!(price("openai/gpt-4o-mini"), Some((0.15, 0.60)));
+        // A dated snapshot prices as the model it snapshots.
+        assert_eq!(price("gpt-4o-2024-08-06"), Some((2.50, 10.0)));
+        // The longer id wins: a mini must not bill at the full model's rate.
+        assert_eq!(price("openai/gpt-4.1"), Some((2.00, 8.00)));
+        assert_eq!(price("gpt-4.1-mini"), Some((0.40, 1.60)));
+        assert_eq!(price("o3-mini"), Some((1.10, 4.40)));
+        assert_eq!(
+            price("anthropic/claude-sonnet-4-5-20250929"),
+            Some((3.00, 15.0))
+        );
+        // No price known is no price invented.
+        assert_eq!(price("unknown-alien-model"), None);
     }
 
     #[test]

@@ -66,7 +66,7 @@ pub(super) fn draw_connect(
     shadow(frame, popup);
     frame.render_widget(Clear, popup);
     let block = Block::bordered()
-        .border_type(BorderType::Rounded)
+        .border_type(crate::theme::border())
         .border_style(Style::default().fg(dim()))
         .title_top(Line::from(vec![
             Span::styled(

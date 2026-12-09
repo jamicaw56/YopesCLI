@@ -6,8 +6,20 @@ All notable changes to YopesCLI are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `/set theme rgb`: the rainbow palette. Every UI role takes its own point on the hue wheel and the wheel turns one step per frame, so the chrome, the rules, the diffs and the brand mark all glow and cycle instead of holding a fixed color. Text and `dim` keep a low saturation so a rainbow screen is still readable, custom color overrides still paint over it, and `/set theme dark` (or any palette) leaves it.
+- `/settings` is split into pages: `Appearance` (theme, colors, frame style, animation) and `Connection` (chat endpoint, image endpoint, HTTP/2, proxy, custom CA, extra headers) open on Enter and go back on Esc, to the row that opened them. The top level keeps only the settings that fit on one word, the color editor returns to the page it was opened from, and every page row shows an arrow so the sub-screens are findable without stepping onto them.
+- `/set border rounded|square|double|thick`: the frame shape of every panel — the prompt band, the modals, the pickers — instead of the one rounded corner style.
+- `/set motion auto|full|calm|still`: pins the animation level. `auto` (the default) keeps letting the frame-cost governor decide; the others hold the level you pick without downgrading on a slow terminal or upgrading on a fast one.
+- The animation level and the frame shape are saved with the rest of the settings, so the next run starts the way the last one ended.
+
 ### Fixed
 
+- Expanding a thinking block or a tool result no longer leaves a page of blank rows under the transcript. The wrap estimator counted one extra row for every whitespace-only line, so the transcript scrolled past its own tail; it is now a faithful port of ratatui's wrapper, and two tests hold it to what `Paragraph` actually paints: one over empty, space-only, trailing-space, CJK and long-word shapes at several widths, one over the drawn transcript with expanded output.
+- A config save can no longer fail under contention: the Windows swap gave every writer its own backup name instead of one shared `config.bak` that another write could delete mid-swap, and a load that lands between the rename-aside and the rename-in retries instead of failing with "The system cannot find the file specified". The concurrency test now also asserts no backup file is left behind.
+
+- A reply that hit the output token cap now reaches the `/stats` ledger as well as the session total, so a capped turn is no longer billed in the footer but missing from the machine-wide spend.
 - A long error in a narrow terminal is readable: the status row wraps over as many rows as the text needs (six at most) instead of stopping at an ellipsis, and a short terminal keeps its transcript.
 - A message typed while the model is still thinking no longer cuts the reply mid-reasoning: it queues, says so, and starts the next turn once the answer is complete.
 
@@ -50,7 +62,7 @@ All notable changes to YopesCLI are recorded here. The format follows
 - `/generate <prompt>` (or `/generate --model <id> <prompt>`) asks an image model on the active endpoint and saves the image in the workspace as `image-<stamp>.<ext>` (`png`, `jpg`, `webp` or `gif` by the bytes), never overwriting an earlier one; a refused request reports the provider's own message instead of a bare 400.
 - `/set image-endpoint <url>` points `/generate` at an image API that is not the provider's `<base>/images/generations` (an OpenRouter key serving `google/gemini-3.1-flash-lite-image`, say); the URL is saved in `~/.yopes/config.json` as `image_url`, `/set image-endpoint default` restores the provider's own, and `/set` with no key shows which one is in use.
 - `/set chat-endpoint <url>` routes chat-mode requests through another base URL with the connected provider's own model, protocol and key — a mirror, a proxy or a local box serving the same API; `/set chat-endpoint default` sends chat back to the provider, the `/settings` row shows which one is live and Enter on it opens the command, and build and plan turns stay on the provider.
-- `/stats` shows what every run on this machine has spent: totals, requests and active days from `~/.yopes/usage.json`, with a 13-week heatmap and the five busiest days; Esc closes it.
+- `/stats` shows what every run on this machine has spent, and what it cost: the ledger records each day's tokens per model, so the panel leads with this month's bill, scales the 13-week heatmap by cost, lists this month by model with each one's share, and prices each of the five busiest days. A saved provider catalog price wins over the built-in table in `src/models.rs` (which grew from eight models to the current mainstream ones and now serves the header's session spend too). A model neither of them prices is named as `unpriced` instead of being billed as `$0.00`, and a ledger written before models were recorded reads as tokens, not as a fake free month. Totals, requests and active days still come from `~/.yopes/usage.json`; Esc closes it.
 - Done and needs-approval pings: the terminal bell plus a Windows toast, fired when a turn finishes and when the approval panel opens.
 - `assets/icon-512.png` (plus 128/256/1024 and `icon.ico`): the blue pixel-Y mark, drawn on a 16×16 grid so it stays sharp at every size. Uploaded once to the shared Discord application as `yopes_logo`.
 - Discord Rich Presence, on by default through one shared application (`1575038439441563750`) so nobody creates an application or uploads an asset: the card shows the workspace, mode and model, with the Y as its large image. `/set discord off` stops it, `/set discord on` resumes it, `/set discord <application id>` uses your own app instead.
