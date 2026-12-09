@@ -33,6 +33,11 @@ fn artifact_path(extension: &str) -> PathBuf {
 
 /// Start the overlay once, or restart it if its process died. A ready file is
 /// the handshake: mouse input must not run invisibly when WPF failed to start.
+///
+/// Windows only — the overlay is a WPF window. The stub below keeps a
+/// non-Windows test build compiling: `window.rs` calls this from code that is
+/// not platform-gated, because the window paths themselves are only reachable
+/// on Windows.
 #[cfg(windows)]
 pub(super) fn ensure(initial: Option<(i32, i32)>) -> anyhow::Result<()> {
     static PROCESS: Mutex<Option<Child>> = Mutex::new(None);
@@ -140,6 +145,13 @@ pub(super) fn ensure(initial: Option<(i32, i32)>) -> anyhow::Result<()> {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// The overlay does not exist off Windows, so there is nothing to start. The
+/// window driving code is still compiled under `cfg(test)`, and it calls this.
+#[cfg(not(windows))]
+pub(super) fn ensure(_initial: Option<(i32, i32)>) -> anyhow::Result<()> {
+    Ok(())
 }
 
 #[derive(Debug, PartialEq, Eq)]

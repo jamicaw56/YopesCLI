@@ -504,7 +504,10 @@ fn run_actions(steps: &[Step]) -> anyhow::Result<Vec<String>> {
 /// Run one generated PowerShell script in a hidden STA process and hand back
 /// its stdout. A failed script becomes the call's error, with the script's own
 /// message rather than a bare exit code.
-#[cfg(any(windows, test))]
+///
+/// Windows only: the stub below stands in for a non-Windows test build, and
+/// both used to be compiled there, which defined the function twice.
+#[cfg(windows)]
 fn run_script(script: &str) -> anyhow::Result<String> {
     let output = std::process::Command::new("powershell")
         .args([
