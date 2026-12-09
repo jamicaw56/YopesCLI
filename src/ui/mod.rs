@@ -726,6 +726,12 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     } else if app.subagent_view.is_some() {
         draw_agents_viewer(frame, app, area);
     }
+    // The typed-value editor lands on top of the popup it was opened from:
+    // the row stays visible behind it, so the reader knows where the value
+    // will be saved.
+    if let Some(edit) = app.setting_edit.as_ref() {
+        draw_setting_edit(frame, edit, area);
+    }
     // The ambient sky stays in the conversation canvas: the chrome is solid,
     // and a row that carries text is never decorated.
     draw_backdrop_glyphs(frame, area, transcript_area, app.spinner);

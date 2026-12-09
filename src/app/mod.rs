@@ -60,7 +60,7 @@ pub(crate) use pickers::{ListPicker, ModelChoice, ModelRow, SessionEntry};
 /// The top-level rows, for the tests that walk every screen.
 #[cfg(test)]
 pub(crate) use settings::SETTING_ROWS;
-pub(crate) use settings::SettingsPage;
+pub(crate) use settings::{SettingEdit, SettingsPage, opens_on_enter};
 
 #[cfg(test)]
 pub(crate) use turn::tests::test_app;
@@ -407,6 +407,9 @@ pub struct App {
     pub settings_return: usize,
     /// Row of the `/settings` popup the arrow keys act on.
     pub settings_index: usize,
+    /// The typed-value editor open over `/settings`, when a row was opened
+    /// with Enter.
+    pub setting_edit: Option<SettingEdit>,
     /// Whether the customize screen opened from `/settings` is up.
     pub customize_open: bool,
     /// Whether the settings popup was up when the editor opened, so closing the
@@ -620,6 +623,7 @@ impl App {
             settings_return: 0,
             stats: None,
             settings_index: 0,
+            setting_edit: None,
             customize_open: false,
             customize_reopen: false,
             customize_index: 0,
@@ -944,6 +948,7 @@ impl App {
             // band need frames, or the selection sits still.
             || (animated
                 && (self.settings_open
+                    || self.setting_edit.is_some()
                     || self.model_picker.is_some()
                     || self.session_picker.is_some()
                     || self.revert_picker.is_some()

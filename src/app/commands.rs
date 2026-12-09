@@ -73,7 +73,7 @@ pub const COMMANDS: [CommandSpec; 25] = [
     },
     CommandSpec {
         name: "/settings",
-        description: "Change settings with the arrow keys",
+        description: "Every setting, in pages, with a screen for each one",
         argument: None,
     },
     CommandSpec {

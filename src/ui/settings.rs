@@ -30,9 +30,9 @@ pub(super) fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
         None => "settings".to_owned(),
     };
     let hints = if app.settings_page.is_some() {
-        " ↑↓ row · ←→ change · enter type · esc back "
+        " ↑↓ row · ←→ change · enter edit · esc back "
     } else {
-        " ↑↓ row · ←→ change · enter open · esc close "
+        " ↑↓ row · enter open · esc close "
     };
     let inner = dialog(frame, popup, &title, hints);
     if inner.width == 0 || inner.height == 0 {
@@ -68,13 +68,20 @@ pub(super) fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
         };
         // A page row has no value to cycle: it shows the way in instead, and
         // the arrow stays visible on every row so a page is discoverable
-        // without stepping onto it first. The value column is padded out so
-        // every arrow lands in the same column.
+        // without stepping onto it first. A typed value shows `↵`, because
+        // Enter is what opens it. The value column is padded out so every
+        // marker lands in the same column.
         let (value, arrows) = match row.page {
             Some(_) => (" ".repeat(value_width), "→  "),
             None => (
                 fit_to(&app.setting_value(row.key), value_width),
-                if chosen { "‹ ›" } else { "   " },
+                if crate::app::opens_on_enter(row.key) {
+                    "↵  "
+                } else if chosen {
+                    "‹ ›"
+                } else {
+                    "   "
+                },
             ),
         };
         frame.render_widget(
@@ -93,9 +100,83 @@ pub(super) fn draw_settings(frame: &mut Frame, app: &App, area: Rect) {
     }
 }
 
-/// The color editor `/settings` opens: one swatch row per palette role, then a
-/// preview line the live palette paints. Every arrow press changes the theme
-/// the whole screen is drawn with, so the chrome behind the window moves too.
+/// The typed-value editor a text row opens with Enter: one field over the
+/// settings popup, with the row's own hint on the bottom edge. Nothing is
+/// saved until Enter; Esc puts the popup back as it was.
+pub(super) fn draw_setting_edit(frame: &mut Frame, edit: &crate::app::SettingEdit, area: Rect) {
+    // The window grows with the value: a URL gets a row wide enough to read,
+    // a short id stays a small box. The hint on the bottom edge gets the room
+    // it needs too, so it is never cut. Never wider than the screen.
+    let longest = edit
+        .input
+        .value
+        .lines()
+        .map(UnicodeWidthStr::width)
+        .max()
+        .unwrap_or(0)
+        .max(UnicodeWidthStr::width(edit.editor.hint));
+    let width = ((longest + 12).clamp(40, 96) as u16).min(area.width);
+    // The text gets its own rows, then one for the hint, plus the frame's
+    // border and padding rows.
+    let lines = if edit.editor.multiline {
+        edit.input.value.lines().count().clamp(1, 8) as u16
+    } else {
+        1
+    };
+    let height = (lines + 5).min(area.height).max(5);
+    let popup = dialog_area(area, width, height, 24);
+    let keys = if edit.editor.multiline {
+        " enter save · alt+enter new line · esc cancel "
+    } else {
+        " enter save · esc cancel "
+    };
+    let title = format!("set · {}", edit.editor.title);
+    let inner = dialog(frame, popup, &title, keys);
+    if inner.width == 0 || inner.height < 2 {
+        return;
+    }
+    let hint = Rect::new(inner.x, inner.y + inner.height - 1, inner.width, 1);
+    let field = Rect::new(inner.x, inner.y, inner.width, inner.height - 1);
+    let body = if edit.input.value.is_empty() {
+        Text::from(vec![Line::from(vec![
+            Span::styled("▸ ", Style::default().fg(accent())),
+            Span::styled("▌", Style::default().fg(accent2())),
+            Span::styled("  type a value", Style::default().fg(dim())),
+        ])])
+    } else {
+        // The caret is drawn where the cursor sits, not at the end: the same
+        // marker the composer uses, so a field is a field wherever it appears.
+        let caret = Span::styled("▌", Style::default().fg(accent2()));
+        let ink = Style::default().fg(text());
+        let cursor = edit.input.cursor.min(edit.input.value.len());
+        let mut lines: Vec<Line<'static>> = Vec::new();
+        let mut spans = vec![Span::styled("▸ ", Style::default().fg(accent()))];
+        for (index, part) in edit.input.value[..cursor].split('\n').enumerate() {
+            if index > 0 {
+                lines.push(Line::from(std::mem::take(&mut spans)));
+            }
+            spans.push(Span::styled(part.to_owned(), ink));
+        }
+        spans.push(caret);
+        for (index, part) in edit.input.value[cursor..].split('\n').enumerate() {
+            if index > 0 {
+                lines.push(Line::from(std::mem::take(&mut spans)));
+            }
+            spans.push(Span::styled(part.to_owned(), ink));
+        }
+        lines.push(Line::from(spans));
+        Text::from(lines)
+    };
+    frame.render_widget(Paragraph::new(body).wrap(Wrap { trim: false }), field);
+    frame.render_widget(
+        Paragraph::new(Line::styled(
+            format!(" {} ", edit.editor.hint),
+            Style::default().fg(dim()),
+        )),
+        hint,
+    );
+}
+
 pub(super) fn draw_customize(frame: &mut Frame, app: &App, area: Rect) {
     let width = area.width.saturating_sub(8).clamp(24, 82);
     // The body is one row per role, a blank row, then the six-row preview:
@@ -225,11 +306,13 @@ mod tests {
         // Each row is drawn on the screen it belongs to, so a row added to a
         // page later is covered without editing this test.
         let screens: Vec<(Option<crate::app::SettingsPage>, &'static str)> =
-            std::iter::once((None, "Permission"))
+            std::iter::once((None, "Behavior"))
                 .chain(
                     [
+                        crate::app::SettingsPage::Behavior,
                         crate::app::SettingsPage::Appearance,
                         crate::app::SettingsPage::Connection,
+                        crate::app::SettingsPage::Integrations,
                     ]
                     .into_iter()
                     .map(|page| (Some(page), page.rows()[0].label)),
@@ -284,18 +367,11 @@ mod tests {
             .collect::<Vec<String>>()
             .join("\n");
         assert!(screen.contains(" settings "), "{screen}");
-        assert!(screen.contains("Permission"), "{screen}");
-        assert!(screen.contains("Session mode"), "{screen}");
-        assert!(screen.contains("Reasoning effort"), "{screen}");
-        assert!(screen.contains("Auto compact"), "{screen}");
-        assert!(screen.contains("Diff view"), "{screen}");
-        // The two pages show as rows of their own.
+        // The top level is the four pages, each a row of its own.
+        assert!(screen.contains("Behavior"), "{screen}");
         assert!(screen.contains("Appearance"), "{screen}");
         assert!(screen.contains("Connection"), "{screen}");
-        assert!(
-            screen.contains("off"),
-            "auto compact is off in the test app: {screen}"
-        );
+        assert!(screen.contains("Integrations"), "{screen}");
     }
 
     /// A page row opens a screen of its own, titled with the page, listing
@@ -323,11 +399,83 @@ mod tests {
         assert!(screen.contains("Customize colors"), "{screen}");
         assert!(screen.contains("Frame style"), "{screen}");
         assert!(screen.contains("Animation"), "{screen}");
+        assert!(screen.contains("Weather city"), "{screen}");
+        assert!(screen.contains("Diff view"), "{screen}");
         // The values come from the live state, not from a stale copy.
         assert!(screen.contains(crate::theme::current_name()), "{screen}");
         assert!(screen.contains(crate::theme::border_name()), "{screen}");
-        // The top level's rows are not on this page.
+        // The other pages' rows are not on this one.
         assert!(!screen.contains("Session mode"), "{screen}");
+        assert!(!screen.contains("Chat endpoint"), "{screen}");
         assert!(screen.contains("esc back"), "{screen}");
+    }
+
+    /// The behavior page holds the permission and prompt rows, and its typed
+    /// value reads `set` or `none` instead of a paragraph in a column.
+    #[test]
+    fn the_behavior_page_draws_the_prompt_row_and_its_state() {
+        let mut app = crate::app::test_app();
+        app.command("/settings");
+        app.open_settings_page(crate::app::SettingsPage::Behavior);
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let screen: String = (0..24)
+            .map(|row| {
+                (0..80)
+                    .map(|column| buffer[(column, row)].symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect::<Vec<String>>()
+            .join("\n");
+        assert!(screen.contains("settings · behavior"), "{screen}");
+        assert!(screen.contains("Permission"), "{screen}");
+        assert!(screen.contains("Session mode"), "{screen}");
+        assert!(screen.contains("Reasoning effort"), "{screen}");
+        assert!(screen.contains("Auto compact"), "{screen}");
+        assert!(screen.contains("System prompt"), "{screen}");
+        assert!(
+            screen.contains("none"),
+            "no prompt is set in the test app: {screen}"
+        );
+        // The typed row shows the way in rather than cycle arrows.
+        assert!(screen.contains('↵'), "{screen}");
+    }
+
+    /// An open editor is drawn over the popup it was opened from, titled with
+    /// the row, with the value and the hint the row carries.
+    #[test]
+    fn the_setting_editor_draws_the_value_and_its_hint() {
+        let mut app = crate::app::test_app();
+        app.command("/settings");
+        app.open_settings_page(crate::app::SettingsPage::Connection);
+        app.settings_index = 2;
+        app.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Enter,
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        let edit = app.setting_edit.as_mut().expect("the editor is open");
+        edit.input.set("https://chat.example.com/v1".to_owned());
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let screen: String = (0..30)
+            .map(|row| {
+                (0..100)
+                    .map(|column| buffer[(column, row)].symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect::<Vec<String>>()
+            .join("\n");
+        assert!(screen.contains("set · chat endpoint"), "{screen}");
+        assert!(screen.contains("https://chat.example.com/v1"), "{screen}");
+        assert!(screen.contains("enter save"), "{screen}");
+        assert!(screen.contains("provider's own"), "{screen}");
+        // The popup underneath is still drawn: the row stays visible.
+        assert!(screen.contains("settings · connection"), "{screen}");
     }
 }

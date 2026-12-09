@@ -418,7 +418,7 @@ fn mockup_q_thought_duration() {
 }
 
 /// The settings popup with the network rows: HTTP/2, proxy, custom CA and
-/// extra headers under the chat endpoint.
+/// extra headers under the two connection rows.
 #[test]
 fn mockup_r_network_settings() {
     if !enabled() {
@@ -426,9 +426,49 @@ fn mockup_r_network_settings() {
     }
     let mut app = crate::app::test_app();
     app.command("/settings");
-    app.settings_index = 11;
+    app.open_settings_page(crate::app::SettingsPage::Connection);
+    app.settings_index = 4;
     let body = capture(&mut app, 96, 32);
     write("21-network-settings", &body);
+}
+
+/// The behavior page and the integrations page, so both read at a glance.
+#[test]
+fn mockup_t_behavior_and_integrations() {
+    if !enabled() {
+        return;
+    }
+    let mut app = crate::app::test_app();
+    app.command("/settings");
+    app.open_settings_page(crate::app::SettingsPage::Behavior);
+    app.settings_index = 4;
+    let body = capture(&mut app, 96, 26);
+    write("23-behavior-settings", &body);
+    app.open_settings_page(crate::app::SettingsPage::Integrations);
+    app.settings_index = 1;
+    let body = capture(&mut app, 96, 26);
+    write("24-integrations-settings", &body);
+}
+
+/// The typed-value editor over the settings popup, mid-edit.
+#[test]
+fn mockup_s_setting_editor() {
+    if !enabled() {
+        return;
+    }
+    let mut app = crate::app::test_app();
+    app.command("/settings");
+    app.open_settings_page(crate::app::SettingsPage::Connection);
+    app.settings_index = 2;
+    app.handle_key(crossterm::event::KeyEvent::new(
+        crossterm::event::KeyCode::Enter,
+        crossterm::event::KeyModifiers::NONE,
+    ));
+    if let Some(edit) = app.setting_edit.as_mut() {
+        edit.input.set("https://ai.coffeevps.com/rp/v1".to_owned());
+    }
+    let body = capture(&mut app, 100, 30);
+    write("22-setting-editor", &body);
 }
 
 /// The color editor `/settings` → Customize opens, with two roles edited.

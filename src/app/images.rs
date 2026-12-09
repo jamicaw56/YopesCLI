@@ -215,6 +215,11 @@ impl App {
                     // The same route as a bracketed paste keeps the caret,
                     // connect fields and help overlay behaving the same.
                     self.handle_paste(&payload);
+                } else if self.setting_edit.is_some() {
+                    // A settings field holds one value, and one of these is a
+                    // URL or a path: an image on the clipboard is said so
+                    // instead of being attached to the message behind it.
+                    self.info("The settings field takes text · the clipboard holds an image");
                 } else {
                     self.attach_pasted_image_data(None, payload);
                 }

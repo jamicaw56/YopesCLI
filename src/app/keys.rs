@@ -6,6 +6,18 @@ impl App {
         if self.approval.is_some() {
             return;
         }
+        // A typed-value row is the field in focus: a pasted URL belongs in it,
+        // not in the composer underneath the popup.
+        if let Some(edit) = self.setting_edit.as_mut() {
+            if edit.editor.multiline {
+                edit.input.insert_str(value);
+            } else {
+                // One field is one line: a multi-line paste lands as spaces
+                // instead of splitting a URL across rows.
+                edit.input.insert_str(&value.replace('\n', " "));
+            }
+            return;
+        }
         if let Some(connect) = self.connect.as_mut() {
             let clean = value
                 .chars()
@@ -637,6 +649,30 @@ impl App {
         {
             self.should_quit = true;
             return Action::Quit;
+        }
+        // A typed-value field owns the keyboard while it is open: typing,
+        // its own paste keys, and Esc to leave. Ctrl+Q above stays global, so
+        // a field cannot swallow the way out of the app.
+        if self.setting_edit.is_some() {
+            if key.modifiers.contains(KeyModifiers::CONTROL)
+                && matches!(key.code, KeyCode::Char('c' | 'C') | KeyCode::Null)
+            {
+                // Ctrl+C means copy, the way it does in the composer: the
+                // selection, or the whole value. Esc is how the field closes.
+                let text = self.setting_edit.as_ref().map(|edit| {
+                    edit.input
+                        .selected_text()
+                        .map_or_else(|| edit.input.value.clone(), str::to_owned)
+                });
+                return match text.filter(|text| !text.is_empty()) {
+                    Some(text) => {
+                        self.info("Copied the field text to clipboard");
+                        Action::CopyClipboard(text)
+                    }
+                    None => Action::None,
+                };
+            }
+            return self.handle_setting_edit_key(key);
         }
         if key.modifiers.contains(KeyModifiers::CONTROL)
             && matches!(key.code, KeyCode::Char('c' | 'C') | KeyCode::Null)

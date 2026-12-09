@@ -1198,7 +1198,7 @@ impl App {
     }
 
     /// `/set system [text]`: the custom system prompt, or `off` to clear it.
-    fn set_custom_system_prompt(&mut self, value: &str) {
+    pub(crate) fn set_custom_system_prompt(&mut self, value: &str) {
         let value = value.trim().to_owned();
         let current = self.backend.system_prompt().map(str::to_owned);
         if value.is_empty() {

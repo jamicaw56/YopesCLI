@@ -1,9 +1,15 @@
 //! The `/settings` popup: one row per user-facing setting, changed with the
 //! arrow keys so no command name or key has to be remembered.
 //!
-//! The rows drive the same setters the rest of the app uses, so a value
-//! changed here and a value changed by a typed command never disagree, and
-//! the result is saved and reported the same way.
+//! `/settings` is four pages — Behavior, Appearance, Connection, Integrations —
+//! so every setting has a home of its own instead of a long mixed list. A row
+//! either cycles its value with the arrows or opens a screen built for it: the
+//! color editor, the provider wizard, the model picker, or a one-field editor
+//! for a URL, a path, a city or the system prompt.
+//!
+//! Every row drives the same setter the matching `/set` command uses, so a
+//! value changed here and a value changed by a typed command never disagree,
+//! and the result is saved and reported the same way.
 
 use super::*;
 
@@ -21,30 +27,36 @@ pub(crate) struct SettingRow {
 /// with Enter from `/settings` and left with Esc.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SettingsPage {
+    Behavior,
     Appearance,
     Connection,
+    Integrations,
 }
 
 impl SettingsPage {
     pub(crate) fn label(self) -> &'static str {
         match self {
+            Self::Behavior => "Behavior",
             Self::Appearance => "Appearance",
             Self::Connection => "Connection",
+            Self::Integrations => "Integrations",
         }
     }
 
     /// The rows the page lists, in order.
     pub(crate) fn rows(self) -> &'static [SettingRow] {
         match self {
+            Self::Behavior => &BEHAVIOR_ROWS,
             Self::Appearance => &APPEARANCE_ROWS,
             Self::Connection => &CONNECTION_ROWS,
+            Self::Integrations => &INTEGRATIONS_ROWS,
         }
     }
 }
 
-/// The top level: the settings that are one word long, then the pages whose
-/// values need room to be read or a screen of their own.
-pub(crate) const SETTING_ROWS: [SettingRow; 9] = [
+/// How a turn is answered: what the model may do, what it is asked for, how a
+/// long conversation is carried, and the prompt appended to every request.
+const BEHAVIOR_ROWS: [SettingRow; 5] = [
     SettingRow {
         key: "tools",
         label: "Permission",
@@ -65,20 +77,22 @@ pub(crate) const SETTING_ROWS: [SettingRow; 9] = [
         label: "Auto compact",
         page: None,
     },
+    // A paragraph of text, so the row opens the editor instead of showing
+    // itself in a column: the value reads "set" or "none".
     SettingRow {
-        key: "diff",
-        label: "Diff view",
+        key: "system",
+        label: "System prompt",
         page: None,
     },
+];
+
+/// The top level: the pages, one screen each, so every setting has a home of
+/// its own instead of a long list of mixed shapes.
+pub(crate) const SETTING_ROWS: [SettingRow; 4] = [
     SettingRow {
-        key: "discord",
-        label: "Discord presence",
-        page: None,
-    },
-    SettingRow {
-        key: "music",
-        label: "Music player",
-        page: None,
+        key: "page:behavior",
+        label: "Behavior",
+        page: Some(SettingsPage::Behavior),
     },
     SettingRow {
         key: "page:appearance",
@@ -90,11 +104,16 @@ pub(crate) const SETTING_ROWS: [SettingRow; 9] = [
         label: "Connection",
         page: Some(SettingsPage::Connection),
     },
+    SettingRow {
+        key: "page:integrations",
+        label: "Integrations",
+        page: Some(SettingsPage::Integrations),
+    },
 ];
 
 /// How the interface looks: the theme, the colors painted over it, the frame
-/// shape and how much of a frame is allowed to move.
-const APPEARANCE_ROWS: [SettingRow; 4] = [
+/// shape, how much of a frame is allowed to move, and how a diff is laid out.
+const APPEARANCE_ROWS: [SettingRow; 6] = [
     SettingRow {
         key: "theme",
         label: "Theme",
@@ -118,14 +137,39 @@ const APPEARANCE_ROWS: [SettingRow; 4] = [
         label: "Animation",
         page: None,
     },
+    SettingRow {
+        key: "diff",
+        label: "Diff view",
+        page: None,
+    },
+    // The forecast only shows under the `auto` theme, so it lives here beside
+    // the palette that draws it.
+    SettingRow {
+        key: "weather",
+        label: "Weather city",
+        page: None,
+    },
 ];
 
 /// How chat and image requests go out: a URL, a proxy URL, a certificate path
 /// and a header line are all long enough that listing them beside the
 /// one-word settings would crowd the top level out.
-const CONNECTION_ROWS: [SettingRow; 6] = [
+const CONNECTION_ROWS: [SettingRow; 8] = [
+    // Enter opens the provider dialog: the model, the key and the protocol are
+    // one connection, so they are set where the connection is made.
+    SettingRow {
+        key: "provider",
+        label: "Provider",
+        page: None,
+    },
+    // Enter opens the model picker, which is the dedicated GUI for the list.
+    SettingRow {
+        key: "model",
+        label: "Model",
+        page: None,
+    },
     // A URL cannot be cycled with an arrow: Enter on this row opens the
-    // command in the composer so the endpoint is typed, not guessed.
+    // editor so the endpoint is typed, not guessed.
     SettingRow {
         key: "chat-endpoint",
         label: "Chat endpoint",
@@ -158,14 +202,140 @@ const CONNECTION_ROWS: [SettingRow; 6] = [
     },
 ];
 
+/// The extras that are not about the model or the frame: the presence card
+/// with its long numeric id, the music player, and the place the weather
+/// backdrop follows.
+const INTEGRATIONS_ROWS: [SettingRow; 3] = [
+    SettingRow {
+        key: "discord",
+        label: "Discord presence",
+        page: None,
+    },
+    // The application id outlives the on/off switch, so it gets a row of its
+    // own rather than being only reachable by typing the command.
+    SettingRow {
+        key: "discord-id",
+        label: "Discord app id",
+        page: None,
+    },
+    SettingRow {
+        key: "music",
+        label: "Music player",
+        page: None,
+    },
+];
+
 /// Every row of every page, so a test can name a setting and find where it
 /// sits instead of hard-coding the position.
 #[cfg(test)]
 pub(crate) fn all_rows() -> impl Iterator<Item = &'static SettingRow> {
     SETTING_ROWS
         .iter()
+        .chain(BEHAVIOR_ROWS.iter())
         .chain(APPEARANCE_ROWS.iter())
         .chain(CONNECTION_ROWS.iter())
+        .chain(INTEGRATIONS_ROWS.iter())
+}
+
+/// A row whose value is typed rather than cycled: a URL, a path, a header
+/// line, a city, a paragraph of prompt text. Enter opens a small editor over
+/// the settings popup, so the change is made and reported where the row lives
+/// instead of through the composer.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TextEditor {
+    /// The title of the editor window, after `set ·`.
+    pub title: &'static str,
+    /// What the value looks like and how to clear it: the hint is shown on
+    /// the bottom edge over the key list, so it has to fit beside it.
+    pub hint: &'static str,
+    /// Whether the value may span lines: only the system prompt does.
+    pub multiline: bool,
+}
+
+/// Whether a row's value is typed rather than cycled, so the popup knows to
+/// show the way in (`enter`) instead of the cycle arrows. A row that opens a
+/// screen of its own counts too: Enter is what reaches it.
+pub(crate) fn opens_on_enter(key: &str) -> bool {
+    text_editor(key).is_some() || matches!(key, "model" | "provider" | "customize")
+}
+
+/// The editor a row opens, or `None` when the row cycles its value.
+fn text_editor(key: &str) -> Option<TextEditor> {
+    let single = |title, hint| {
+        Some(TextEditor {
+            title,
+            hint,
+            multiline: false,
+        })
+    };
+    match key {
+        "chat-endpoint" => single(
+            "chat endpoint",
+            "http(s)://host/v1 · empty uses the provider's own",
+        ),
+        "image-endpoint" => single(
+            "image endpoint",
+            "http(s)://host/v1/generate · empty uses the provider's own",
+        ),
+        "proxy" => single("proxy", "http://host:port · empty follows the environment"),
+        "ca" => single(
+            "custom CA",
+            "path to a PEM bundle · empty keeps the system trust store",
+        ),
+        "header" => single(
+            "extra headers",
+            "Name: Value · \"Name off\" removes one · \"off\" clears them",
+        ),
+        "weather" => single("weather city", "a city name · \"off\" stops the forecast"),
+        "discord-id" => single(
+            "discord app id",
+            "numeric Client ID from the portal · empty just switches presence on",
+        ),
+        "system" => Some(TextEditor {
+            title: "system prompt",
+            hint: "appended to the built-in prompt · empty removes it",
+            multiline: true,
+        }),
+        _ => None,
+    }
+}
+
+/// The value a row starts its editor with, so a URL is edited instead of
+/// retyped from memory. `None` starts empty for a value with nothing saved.
+fn seeded_value(app: &App, key: &str) -> String {
+    match key {
+        "chat-endpoint" => app.backend.chat_url().unwrap_or_default().to_owned(),
+        "image-endpoint" => app.backend.image_url().unwrap_or_default().to_owned(),
+        "proxy" => config::load_network(&app.config_path)
+            .proxy
+            .unwrap_or_default(),
+        "ca" => config::load_network(&app.config_path)
+            .ca_bundle
+            .unwrap_or_default(),
+        "weather" => config::load_weather(&app.config_path)
+            .map(|place| place.name)
+            .unwrap_or_default(),
+        "system" => app.backend.system_prompt().unwrap_or_default().to_owned(),
+        // The shared application is the default, not something to edit: only
+        // the user's own id is worth seeding.
+        "discord-id" => app
+            .discord_client_id
+            .as_deref()
+            .filter(|id| *id != crate::discord::SHARED_CLIENT_ID)
+            .unwrap_or_default()
+            .to_owned(),
+        // Headers are a set of lines, not one value; the row already says how
+        // many are set, and the hint says how to add or drop one.
+        _ => String::new(),
+    }
+}
+
+/// The editor open over the settings popup: which row it will save, what it
+/// looks like, and the text being typed.
+pub(crate) struct SettingEdit {
+    pub key: &'static str,
+    pub editor: TextEditor,
+    pub input: Input,
 }
 
 /// The values a row cycles through, in order.
@@ -207,6 +377,7 @@ impl App {
         self.settings_page = None;
         self.settings_return = 0;
         self.settings_index = 0;
+        self.setting_edit = None;
         self.palette_hidden = true;
     }
 
@@ -244,7 +415,38 @@ impl App {
                 "off"
             }
             .to_owned(),
+            "discord-id" => match self.discord_client_id.as_deref() {
+                Some(id) if id == crate::discord::SHARED_CLIENT_ID => "shared".to_owned(),
+                Some(id) => id.to_owned(),
+                None => "off".to_owned(),
+            },
             "music" => if self.music_enabled { "on" } else { "off" }.to_owned(),
+            // The two connection rows show the live values, so the page says
+            // who is answering before anything is typed into a URL field.
+            "provider" => {
+                let label = self.backend.provider_label().trim();
+                if label.is_empty() {
+                    "unconfigured".to_owned()
+                } else {
+                    label.to_owned()
+                }
+            }
+            "model" => {
+                let model = self.backend.model().trim();
+                if model.is_empty() {
+                    "none".to_owned()
+                } else {
+                    model.to_owned()
+                }
+            }
+            // A paragraph cannot live in a column: the row says whether one is
+            // set, and Enter opens the editor to read or change it.
+            "system" => match self.backend.system_prompt() {
+                Some(prompt) if !prompt.trim().is_empty() => "set".to_owned(),
+                _ => "none".to_owned(),
+            },
+            "weather" => config::load_weather(&self.config_path)
+                .map_or_else(|| "off".to_owned(), |place| place.name),
             "chat-endpoint" => self
                 .backend
                 .chat_url()
@@ -494,21 +696,40 @@ impl App {
                     self.open_customize();
                     return Action::None;
                 }
-                // A text value opens its own command: the endpoint, the proxy
-                // URL, the certificate path, the header line.
-                let prefix = match row.map(|row| row.key) {
-                    Some("chat-endpoint") => Some("/set chat-endpoint "),
-                    Some("image-endpoint") => Some("/set image-endpoint "),
-                    Some("proxy") => Some("/set proxy "),
-                    Some("ca") => Some("/set ca "),
-                    Some("header") => Some("/set header "),
-                    _ => None,
-                };
-                if let Some(prefix) = prefix {
-                    self.input.set(prefix.to_owned());
+                // The provider and model rows open the dialogs built for
+                // them: the wizard for a connection, the picker for a model.
+                if let Some(row) = row {
+                    match row.key {
+                        "provider" => {
+                            self.settings_open = false;
+                            self.settings_page = None;
+                            return self.begin_connect();
+                        }
+                        "model" => {
+                            self.settings_open = false;
+                            self.settings_page = None;
+                            self.open_model_picker();
+                            return Action::None;
+                        }
+                        _ => {}
+                    }
                 }
-                self.settings_open = false;
-                self.settings_page = None;
+                // A typed value opens its own editor over the popup: the
+                // endpoint, the proxy URL, the certificate path, the header
+                // line, the city, the prompt. The row stays where it was, so
+                // saving returns to it instead of to the conversation.
+                if let Some(row) = row
+                    && let Some(editor) = text_editor(row.key)
+                {
+                    let seed = seeded_value(self, row.key);
+                    let mut input = Input::default();
+                    input.set(seed);
+                    self.setting_edit = Some(SettingEdit {
+                        key: row.key,
+                        editor,
+                        input,
+                    });
+                }
             }
             // Esc steps out of a page first, so leaving a page does not also
             // throw away the reader's place in the list they came from.
@@ -529,6 +750,106 @@ impl App {
         }
         Action::None
     }
+
+    /// Keys while a row's editor is open: it types into the field, saves on
+    /// Enter and goes back to the row on Esc.
+    pub(crate) fn handle_setting_edit_key(&mut self, key: KeyEvent) -> Action {
+        let Some(edit) = self.setting_edit.as_mut() else {
+            return Action::None;
+        };
+        // A URL is usually pasted, so the clipboard keys work in the field the
+        // same way they work in the composer.
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            match key.code {
+                KeyCode::Char('v' | 'V' | 'g' | 'G') => return Action::PasteImage,
+                KeyCode::Char('u' | 'U') => {
+                    edit.input.clear();
+                    return Action::None;
+                }
+                KeyCode::Char('a' | 'A') => {
+                    edit.input.select_all();
+                    return Action::None;
+                }
+                _ => {}
+            }
+        }
+        match key.code {
+            KeyCode::Esc => {
+                self.setting_edit = None;
+                return Action::None;
+            }
+            KeyCode::Enter
+                if edit.editor.multiline
+                    && key
+                        .modifiers
+                        .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) =>
+            {
+                edit.input.insert('\n');
+                return Action::None;
+            }
+            KeyCode::Enter => {
+                let key = edit.key;
+                let value = edit.input.take();
+                self.setting_edit = None;
+                self.apply_setting_text(key, &value);
+                return Action::None;
+            }
+            KeyCode::Backspace => edit.input.backspace(),
+            KeyCode::Delete => edit.input.delete(),
+            KeyCode::Left => edit.input.left(false),
+            KeyCode::Right => edit.input.right(false),
+            KeyCode::Home => edit.input.home(false),
+            KeyCode::End => edit.input.end(false),
+            // Up and Down walk the lines of a multi-line value; on a
+            // one-line field there is no other line, so they do nothing.
+            KeyCode::Up => edit.input.move_vertical(false, false),
+            KeyCode::Down => edit.input.move_vertical(true, false),
+            // Tab indents the prompt rather than leaving the field: the two
+            // ways out are Enter and Esc, and a stray Tab must not lose typing.
+            KeyCode::Tab if edit.editor.multiline => edit.input.insert_str("  "),
+            KeyCode::Char(character)
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                edit.input.insert(character);
+            }
+            _ => {}
+        }
+        Action::None
+    }
+
+    /// Save what a row's editor typed, through the same setter `/set` uses, so
+    /// the editor and the command never disagree.
+    fn apply_setting_text(&mut self, key: &str, value: &str) {
+        let value = value.trim();
+        // An empty field is the documented way back to the default for a row
+        // that has one; a header line has no default, so it is left alone.
+        let value = if value.is_empty() {
+            match key {
+                "header" => {
+                    self.set_header("");
+                    return;
+                }
+                "chat-endpoint" | "image-endpoint" => "default",
+                "discord-id" => "on",
+                _ => "off",
+            }
+        } else {
+            value
+        };
+        match key {
+            "chat-endpoint" => self.set_chat_endpoint(value),
+            "image-endpoint" => self.set_image_endpoint(value),
+            "proxy" => self.set_proxy(value),
+            "ca" => self.set_custom_ca(value),
+            "header" => self.set_header(value),
+            "weather" => self.set_weather(value),
+            "system" => self.set_custom_system_prompt(value),
+            "discord-id" => self.set_discord(value),
+            _ => {}
+        }
+    }
 }
 
 #[cfg(test)]
@@ -540,6 +861,13 @@ mod tests {
 
     fn press(app: &mut crate::app::App, code: KeyCode) {
         app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    /// Type a string one character at a time, the way a terminal delivers it.
+    fn type_text(app: &mut crate::app::App, text: &str) {
+        for character in text.chars() {
+            press(app, KeyCode::Char(character));
+        }
     }
 
     /// Move the popup onto the row driving a `/set` key, stepping into the
@@ -773,7 +1101,13 @@ mod tests {
         let _guard = crate::theme::lock();
         let mut app = test_app();
         app.command("/settings");
-        // Row 0 is Permission: Right steps on -> yolo.
+        // The top level is the four pages: an arrow on one changes nothing,
+        // because a page row has no value of its own.
+        press(&mut app, KeyCode::Right);
+        assert_eq!(app.tools_mode, ToolsMode::On);
+
+        // On the behavior page, row 0 is Permission: Right steps on -> yolo.
+        app.open_settings_page(super::SettingsPage::Behavior);
         press(&mut app, KeyCode::Right);
         assert_eq!(app.tools_mode, ToolsMode::Auto);
         // Left steps back to on.
@@ -783,7 +1117,8 @@ mod tests {
         press(&mut app, KeyCode::Down);
         press(&mut app, KeyCode::Down);
         assert_eq!(
-            SETTING_ROWS[app.settings_index].key, "effort",
+            app.settings_rows()[app.settings_index].key,
+            "effort",
             "the third row is the reasoning effort"
         );
         let before = app.setting_value("effort");
@@ -792,11 +1127,11 @@ mod tests {
         app.command("/set effort default");
         // The selection wraps at both ends instead of sticking.
         let theme = app.settings_index;
-        for _ in 0..SETTING_ROWS.len() {
+        for _ in 0..app.settings_rows().len() {
             press(&mut app, KeyCode::Down);
         }
         assert_eq!(app.settings_index, theme);
-        for _ in 0..SETTING_ROWS.len() {
+        for _ in 0..app.settings_rows().len() {
             press(&mut app, KeyCode::Up);
         }
         assert_eq!(app.settings_index, theme);
@@ -823,6 +1158,8 @@ mod tests {
                 .map(|row| row.key)
                 .collect::<Vec<_>>(),
             vec![
+                "provider",
+                "model",
                 "chat-endpoint",
                 "image-endpoint",
                 "http2",
@@ -842,6 +1179,50 @@ mod tests {
         );
         press(&mut app, KeyCode::Esc);
         assert!(!app.settings_open);
+    }
+
+    /// From `/settings` to a saved value with nothing but keys: the arrows
+    /// step onto the Connection page, its chat endpoint row, and the field.
+    #[test]
+    fn the_whole_trip_from_settings_to_a_saved_url_is_keys_only() {
+        let dir = crate::temp::unique_dir("yopes-settings-trip");
+        let mut app = test_app();
+        app.config_path = dir.join("config.json");
+        app.command("/settings");
+        // The top level lists the pages: step down to Connection, then in.
+        press(&mut app, KeyCode::Down);
+        assert_eq!(
+            app.settings_rows()[app.settings_index].key,
+            "page:appearance"
+        );
+        press(&mut app, KeyCode::Down);
+        assert_eq!(
+            app.settings_rows()[app.settings_index].key,
+            "page:connection"
+        );
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.settings_page, Some(super::SettingsPage::Connection));
+        // Down to Chat endpoint (provider, model, chat endpoint) and in.
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down);
+        assert_eq!(app.settings_rows()[app.settings_index].key, "chat-endpoint");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.setting_edit.is_some());
+        type_text(&mut app, "https://chat.example.test/v1");
+        press(&mut app, KeyCode::Enter);
+        assert!(
+            app.setting_edit.is_none(),
+            "Enter saved the field and closed it"
+        );
+        assert_eq!(app.backend.chat_url(), Some("https://chat.example.test/v1"));
+        let saved = std::fs::read_to_string(&app.config_path).expect("config written");
+        assert!(saved.contains("https://chat.example.test/v1"), "{saved}");
+        // Esc back out of the page, then out of the popup.
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.settings_page, None);
+        press(&mut app, KeyCode::Esc);
+        assert!(!app.settings_open);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The color editor comes back to the page it was opened from, so a
@@ -943,7 +1324,7 @@ mod tests {
     }
 
     #[test]
-    fn the_chat_endpoint_row_shows_the_route_and_enter_opens_the_command() {
+    fn the_chat_endpoint_row_opens_the_editor_and_saves_what_is_typed() {
         let dir = crate::temp::unique_dir("yopes-chat-endpoint");
         let mut app = test_app();
         app.config_path = dir.join("config.json");
@@ -951,12 +1332,26 @@ mod tests {
         select(&mut app, "chat-endpoint");
         // Nothing set: chat calls the provider's own base URL.
         assert_eq!(app.setting_value("chat-endpoint"), "provider default");
-        // Enter hands the URL to the composer instead of cycling a value.
+        // Enter opens a field over the popup instead of cycling a value, and
+        // the popup stays behind it so the reader knows where it will save.
         press(&mut app, KeyCode::Enter);
-        assert!(!app.settings_open);
-        assert_eq!(app.input.value, "/set chat-endpoint ");
+        assert!(app.settings_open);
+        assert!(app.setting_edit.is_some());
+        assert_eq!(app.setting_value("chat-endpoint"), "provider default");
 
-        app.command("/set chat-endpoint https://chat.example.com/v1");
+        // Esc puts the field away without saving anything.
+        press(&mut app, KeyCode::Esc);
+        assert!(app.setting_edit.is_none());
+        assert!(app.settings_open);
+        assert_eq!(app.setting_value("chat-endpoint"), "provider default");
+
+        // Typing a URL and pressing Enter saves it through the same setter
+        // `/set chat-endpoint` uses, and the row shows the live value.
+        press(&mut app, KeyCode::Enter);
+        type_text(&mut app, "https://chat.example.com/v1");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.setting_edit.is_none());
+        assert!(app.settings_open, "the popup is still up on its row");
         assert_eq!(
             app.backend.chat_url(),
             Some("https://chat.example.com/v1"),
@@ -966,13 +1361,156 @@ mod tests {
             app.setting_value("chat-endpoint"),
             "https://chat.example.com/v1"
         );
-        // A bare host is refused, and the provider's own route comes back.
-        app.command("/set chat-endpoint chat.example.com");
-        assert_eq!(app.backend.chat_url(), Some("https://chat.example.com/v1"));
-        app.command("/set chat-endpoint default");
+        assert_eq!(
+            crate::config::load_network(&app.config_path).proxy,
+            None,
+            "nothing else was written"
+        );
+
+        // An empty field is the documented way back to the provider's own
+        // route, so clearing the row does not need the command.
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            app.setting_edit
+                .as_ref()
+                .map(|edit| edit.input.value.as_str()),
+            Some("https://chat.example.com/v1"),
+            "the field starts with the value in place, ready to edit"
+        );
+        for _ in 0.."https://chat.example.com/v1".len() {
+            press(&mut app, KeyCode::Backspace);
+        }
+        press(&mut app, KeyCode::Enter);
         assert_eq!(app.backend.chat_url(), None);
         assert_eq!(app.setting_value("chat-endpoint"), "provider default");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The system prompt row shows whether one is set and opens a multi-line
+    /// field, so a paragraph is editable without squeezing it into a row.
+    #[test]
+    fn the_system_prompt_row_opens_a_multiline_editor() {
+        let dir = crate::temp::unique_dir("yopes-system-prompt");
+        let mut app = test_app();
+        app.config_path = dir.join("config.json");
+        app.command("/settings");
+        select(&mut app, "system");
+        assert_eq!(app.setting_value("system"), "none");
+        press(&mut app, KeyCode::Enter);
+        let edit = app.setting_edit.as_ref().expect("the editor is open");
+        assert!(edit.editor.multiline);
+        type_text(&mut app, "answer in one line");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.backend.system_prompt(), Some("answer in one line"));
+        assert_eq!(app.setting_value("system"), "set");
+        // "off" in the field clears it again, the same word `/set system` takes.
+        // The field opens holding what is set, so it is cleared first.
+        press(&mut app, KeyCode::Enter);
+        for _ in 0.."answer in one line".len() {
+            press(&mut app, KeyCode::Backspace);
+        }
+        type_text(&mut app, "off");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.backend.system_prompt(), None);
+        assert_eq!(app.setting_value("system"), "none");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The connection page puts the provider and the model where the
+    /// endpoints are, and each one opens the dialog built for it instead of
+    /// making the reader remember `/provider connect` or `/models`.
+    #[test]
+    fn the_connection_page_opens_the_provider_dialog_and_the_model_picker() {
+        use super::SettingsPage;
+
+        let mut app = test_app();
+        app.command("/settings");
+        app.open_settings_page(SettingsPage::Connection);
+        assert_eq!(app.setting_value("provider"), "OpenAI");
+        assert_eq!(app.setting_value("model"), "gpt-4o");
+        // The provider row hands the screen to the connect wizard.
+        select(&mut app, "provider");
+        press(&mut app, KeyCode::Enter);
+        assert!(!app.settings_open, "the wizard is up, not the popup");
+        assert!(app.connect.is_some());
+        app.connect = None;
+        // The model row opens the picker when there is a list to pick from.
+        app.backend
+            .set_saved_models(vec![crate::config::SavedModel {
+                id: "gpt-4o-mini".to_owned(),
+                name: "gpt-4o-mini".to_owned(),
+                ..Default::default()
+            }]);
+        app.command("/settings");
+        select(&mut app, "model");
+        press(&mut app, KeyCode::Enter);
+        assert!(!app.settings_open);
+        assert!(app.model_picker.is_some());
+    }
+
+    /// The weather row appears on the appearance page and its editor takes the
+    /// city, so the forecast is set without typing `/set weather`.
+    #[test]
+    fn the_weather_row_opens_the_editor_on_the_appearance_page() {
+        use super::SettingsPage;
+
+        let dir = crate::temp::unique_dir("yopes-weather-row");
+        let mut app = test_app();
+        app.config_path = dir.join("config.json");
+        app.command("/settings");
+        app.open_settings_page(SettingsPage::Appearance);
+        select(&mut app, "weather");
+        assert_eq!(app.setting_value("weather"), "off");
+        press(&mut app, KeyCode::Enter);
+        let edit = app.setting_edit.as_ref().expect("the editor is open");
+        assert_eq!(edit.input.value, "", "nothing saved, nothing seeded");
+        // The city lookup is a network call, so the editor is left here: what
+        // matters is that the row routes its text through `set_weather`.
+        press(&mut app, KeyCode::Esc);
+        assert!(app.setting_edit.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The integrations page holds the presence switch, its id and the music
+    /// player, and the id row opens the editor seeded with the user's own id
+    /// rather than the shared application.
+    #[test]
+    fn the_integrations_page_holds_the_presence_and_music_rows() {
+        use super::SettingsPage;
+
+        let mut app = test_app();
+        app.command("/settings");
+        app.open_settings_page(SettingsPage::Integrations);
+        assert_eq!(
+            app.settings_rows()
+                .iter()
+                .map(|row| row.key)
+                .collect::<Vec<_>>(),
+            vec!["discord", "discord-id", "music"]
+        );
+        // The shared application is not something to edit: the field starts
+        // empty so nothing is typed over the default.
+        assert_eq!(app.setting_value("discord-id"), "shared");
+        select(&mut app, "discord-id");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            app.setting_edit
+                .as_ref()
+                .map(|edit| edit.input.value.as_str()),
+            Some("")
+        );
+        // A short number is not an application id, and the row says so rather
+        // than saving it.
+        type_text(&mut app, "1234");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.setting_value("discord-id"), "shared");
+        assert!(
+            app.notice
+                .as_ref()
+                .is_some_and(|notice| notice.message.contains("application id")),
+            "the refusal names the field: {:?}",
+            app.notice.as_ref().map(|notice| &notice.message)
+        );
     }
 
     #[test]
