@@ -1,5 +1,5 @@
-//! The app bar: identity and workspace on the left, the live model and spend
-//! on the right.
+//! The app bar: the workspace on the left (the brand too, on the landing
+//! page), the live model and spend on the right.
 
 use super::*;
 
@@ -18,17 +18,25 @@ pub(super) fn draw_header(frame: &mut Frame, app: &mut App, area: Rect) {
         usize::from(inner.width).saturating_sub(9),
     );
     let right_width = UnicodeWidthStr::width(right.as_str()) as u16;
-    let brand_width: u16 = 7; // "◆ yopes"
-    let mut spans = vec![Span::styled("◆ ", Style::default().fg(accent2()))];
-    spans.extend(gradient("yopes", accent2(), accent(), true));
-    let mut used = brand_width;
+    // The brand belongs to the landing page, whose hero already carries it.
+    // Once a conversation starts the bar speaks about the work instead.
+    let mut spans: Vec<Span> = Vec::new();
+    let mut used: u16 = 0;
+    if app.session.messages.is_empty() {
+        spans.push(Span::styled("◆ ", Style::default().fg(accent2())));
+        spans.extend(gradient("yopes", accent2(), accent(), true));
+        used = 7; // "◆ yopes"
+    }
     // The workspace drops before the model does: where you are matters, but
     // which model answers matters more while a turn runs.
-    let room = inner.width.saturating_sub(brand_width + right_width + 3);
+    let room = inner.width.saturating_sub(used + right_width + 3);
     if room >= 8 {
         let workspace = truncate(&workspace_label(app.working_dir()), usize::from(room));
-        used += 2 + UnicodeWidthStr::width(workspace.as_str()) as u16;
-        spans.push(Span::styled("  ", Style::default()));
+        if !spans.is_empty() {
+            used += 2;
+            spans.push(Span::styled("  ", Style::default()));
+        }
+        used += UnicodeWidthStr::width(workspace.as_str()) as u16;
         spans.push(Span::styled(workspace, Style::default().fg(dim())));
     }
     if !right.is_empty() {

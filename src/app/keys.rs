@@ -800,6 +800,9 @@ impl App {
         if self.settings_open {
             return self.handle_settings_key(key);
         }
+        if self.skill_form.is_some() {
+            return self.handle_skill_form_key(key);
+        }
         if self.connect.is_some() {
             return self.handle_connect_key(key);
         }

@@ -613,8 +613,8 @@ impl App {
     /// from. Nothing here reads files; discovery only checks names.
     pub(crate) fn show_skills(&mut self) {
         let message = skills::summary(self.working_dir()).unwrap_or_else(|| {
-            "No skills installed · add Skill.md files under ~/.yopes/skills/<name>/ \
-             or .yopes/skills/<name>/"
+            "No skills installed · /skills add writes one, or drop SKILL.md files under \
+             ~/.yopes/skills/<name>/ or .yopes/skills/<name>/"
                 .to_owned()
         });
         self.info(message);

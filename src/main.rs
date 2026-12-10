@@ -27,8 +27,9 @@ mod ui;
 mod update;
 mod usage;
 mod weather;
+mod worktree;
 
-use std::{collections::HashMap, future::Future, pin::Pin, time::Instant};
+use std::{collections::HashMap, future::Future, path::PathBuf, pin::Pin, time::Instant};
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -121,7 +122,28 @@ async fn run() -> Result<()> {
     let session_path = config.session_path.clone();
     let sessions_dir = config.sessions_dir.clone();
     let config_path = config.config_path.clone();
-    let session = load_session(session_path.as_deref())?;
+    let isolate = config.isolate;
+    let mut session = load_session(session_path.as_deref())?;
+    // `--isolate`: this session edits a worktree of its own on a branch of its
+    // own, so a branch switch or a commit here never reaches another session.
+    // A session that already recorded a worktree returns to it, flag or not.
+    let isolate_repo = if isolate {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let repo = crate::worktree::repo_root(&cwd).with_context(|| {
+            format!(
+                "--isolate needs a git repository; {} is not inside one",
+                cwd.display()
+            )
+        })?;
+        Some(repo)
+    } else {
+        None
+    };
+    let isolated = match &isolate_repo {
+        Some(repo) => Some(crate::worktree::isolate(repo, &mut session)?),
+        None => crate::worktree::recorded(&session),
+    };
+    let isolated_branch = session.branch.clone();
     let backend = Backend::new(&config)?;
     let custom_providers = config.custom_providers.clone();
     let tavily_api_key = config.tavily_api_key.clone();
@@ -149,6 +171,17 @@ async fn run() -> Result<()> {
         app.diff_sides = sides;
     }
     app.music_enabled = saved_music;
+    // The isolated checkout, when there is one, IS the workspace: every tool
+    // path resolves against it. The footer says where, so it is never a guess.
+    if let Some(dir) = &isolated {
+        app.working_dir = dir.clone();
+        app.info(format!(
+            "Isolated worktree {} · branch {}",
+            dir.display(),
+            isolated_branch.as_deref().unwrap_or("?")
+        ));
+    }
+    app.isolate_repo = isolate_repo;
     // MCP servers start now, off this thread: the landing page shows each one
     // connect instead of waiting for the first tool request.
     mcp::start();

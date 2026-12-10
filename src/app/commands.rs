@@ -103,7 +103,7 @@ pub const COMMANDS: [CommandSpec; 25] = [
     },
     CommandSpec {
         name: "/skills",
-        description: "List installed skills",
+        description: "List installed skills, or add one with /skills add",
         argument: None,
     },
     CommandSpec {
@@ -422,6 +422,52 @@ mod tests {
         assert_eq!(command_names("/MO"), vec!["/models"]);
         assert!(command_names("/model gpt").is_empty());
         assert!(command_names("hello").is_empty());
+    }
+
+    #[test]
+    fn music_is_hidden_from_the_palette_until_it_is_enabled() {
+        let mut app = test_app();
+        app.input.set("/".to_owned());
+        let labels = |app: &crate::app::App| {
+            app.palette_matches()
+                .into_iter()
+                .map(|row| row.label)
+                .collect::<Vec<_>>()
+        };
+        assert!(!labels(&app).iter().any(|row| row == "/music [query]"));
+
+        app.music_enabled = true;
+        assert!(labels(&app).iter().any(|row| row == "/music [query]"));
+    }
+
+    #[test]
+    fn completing_a_folder_keeps_the_palette_open_for_the_files_inside() {
+        let root = crate::temp::unique_dir("yopes-palette-folder");
+        std::fs::create_dir_all(root.join("src/app")).unwrap();
+        std::fs::write(root.join("src/app/main.rs"), "").unwrap();
+        let mut app = test_app();
+        app.working_dir = root.clone();
+
+        app.input.set("look at @s".to_owned());
+        let row = app.palette_complete().expect("a folder row");
+        assert_eq!(row.label, "src/");
+        assert_eq!(app.input.value, "look at @src/");
+        // The slash keeps the palette up: the level inside it is listed next.
+        assert!(app.palette_open(), "the palette stays open on a folder");
+        let labels: Vec<String> = app
+            .palette_matches()
+            .into_iter()
+            .map(|row| row.label)
+            .collect();
+        assert_eq!(labels, vec!["src/app/".to_owned()], "{labels:?}");
+
+        // A file closes it again, and the text past it stops completing.
+        app.input.set("look at @src/app/m".to_owned());
+        let row = app.palette_complete().expect("a file row");
+        assert_eq!(row.label, "src/app/main.rs");
+        assert_eq!(app.input.value, "look at @src/app/main.rs ");
+        assert!(!app.palette_open());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

@@ -196,6 +196,8 @@ pub fn system_prompt(prompt: Prompt, workspace: &Path) -> String {
              To read several files in one call, batch them with multi_read: \
              with `all: true` it reads every file directly inside each folder in `paths`. \
              Use read_all to read every text file under a directory recursively. \
+             A path the user marks with `@` in their message is a file or folder they \
+             want used: read it with read_file (or list_dir) instead of asking for it. \
              Use web_search for anything newer than your knowledge or that needs current \
              facts, and cite the URL you used. \
              Use web_fetch to read the text of a specific page, such as one surfaced by \

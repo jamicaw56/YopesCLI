@@ -260,10 +260,27 @@ mod tests {
             "the model line closes the app bar: {header}"
         );
         assert!(
-            header.trim_start().starts_with("◆ yopes"),
-            "the app bar lost its identity: {header}"
+            !header.contains("yopes"),
+            "the brand leaves the bar once a session starts: {header}"
         );
         assert!(!header.chars().any(|c| "▁▃▅█".contains(c)), "{header}");
+    }
+
+    /// The landing page keeps the brand in the bar; its hero is the big one.
+    #[test]
+    fn the_app_bar_keeps_the_brand_on_the_landing_page() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut app = crate::app::test_app();
+        let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        let header = screen_row(&terminal, 0);
+        assert!(
+            header.trim_start().starts_with("◆ yopes"),
+            "the landing bar lost its identity: {header}"
+        );
     }
 
     #[test]

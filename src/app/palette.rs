@@ -7,7 +7,11 @@ impl App {
         if self.palette_hidden {
             return Vec::new();
         }
-        let commands = matching_commands(&self.input.value);
+        let commands: Vec<_> = matching_commands(&self.input.value)
+            .into_iter()
+            // /music stays out of the palette until it is turned on.
+            .filter(|command| command.name != "/music" || self.music_enabled)
+            .collect();
         if commands.is_empty() {
             // No builtin takes this name: a custom command might.
             let custom = custom_command_rows(&self.input.value, &self.working_dir);
@@ -77,7 +81,9 @@ impl App {
         let suggestion = matches.get(index).cloned()?;
         self.input.set(suggestion.completion.clone());
         self.palette_index = 0;
-        self.palette_hidden = true;
+        // A folder keeps the palette up so the level inside it completes next;
+        // a file or a command closes it until the next keystroke.
+        self.palette_hidden = !suggestion.completion.ends_with('/');
         Some(suggestion)
     }
 

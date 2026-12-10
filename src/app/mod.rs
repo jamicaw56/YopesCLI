@@ -39,6 +39,7 @@ mod palette;
 mod pickers;
 mod providers;
 mod settings;
+mod skill_form;
 mod stats;
 mod stream;
 mod tabs;
@@ -63,6 +64,7 @@ pub(crate) use pickers::{ListPicker, ModelChoice, ModelRow, SessionEntry};
 #[cfg(test)]
 pub(crate) use settings::SETTING_ROWS;
 pub(crate) use settings::{SettingEdit, SettingsPage, opens_on_enter};
+pub(crate) use skill_form::{SkillField, SkillForm};
 
 #[cfg(test)]
 pub(crate) use turn::tests::test_app;
@@ -421,6 +423,8 @@ pub struct App {
     pub customize_index: usize,
     /// The overrides in place when the screen opened: Esc puts them back.
     customize_before: Vec<Option<Color>>,
+    /// The `/skills add` form, when it is up.
+    pub skill_form: Option<SkillForm>,
     /// Popup picker opened by `/provider models` with no argument.
     pub model_picker: Option<ListPicker>,
     /// The models offered by every connected provider, rebuilt when the
@@ -572,7 +576,11 @@ pub struct App {
     /// This tab's own working directory: relative tool paths resolve against
     /// it. One tab's `/cd` or `move_to` never reaches another conversation,
     /// and the process working directory never changes.
-    working_dir: PathBuf,
+    pub(crate) working_dir: PathBuf,
+    /// The repository `--isolate` bars each new tab a worktree from. App-wide
+    /// rather than per tab, so it survives every tab switch. `None` means a
+    /// new tab inherits the directory it was opened from.
+    pub(crate) isolate_repo: Option<PathBuf>,
 }
 
 impl App {
@@ -630,6 +638,7 @@ impl App {
             customize_reopen: false,
             customize_index: 0,
             customize_before: Vec::new(),
+            skill_form: None,
             model_picker: None,
             model_choices: Vec::new(),
             fetching_models: false,
@@ -696,6 +705,7 @@ impl App {
             spent_completion_tokens: 0,
             prompt_started: None,
             working_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            isolate_repo: None,
         }
     }
 

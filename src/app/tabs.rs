@@ -357,15 +357,40 @@ impl App {
                 .map_or(0, |duration| duration.as_millis() as u64);
             state.session_path = Some(dir.join(format!("session-{stamp}.json")));
         }
+        // With `--isolate` on, the new tab gets a checkout and a branch of its
+        // own, so two tabs never edit one working tree.
+        // shortcut: `git worktree add` runs on this thread, so a big repo
+        // pauses the keystroke that opened the tab; move it off-thread when
+        // that is felt.
+        let isolated = self.isolate_repo.clone().map(|repo| {
+            let result = crate::worktree::isolate(&repo, &mut state.session);
+            if let Ok(dir) = &result {
+                state.working_dir = dir.clone();
+            }
+            result
+        });
         self.tabs.push(state);
         self.tab = self.tabs.len() - 1;
         self.tabs[self.tab].auto_compact = auto_compact;
         self.unstash();
-        self.info(format!(
-            "Tab {} — {} · alt+w closes · alt+arrows switch",
-            self.tab + 1,
-            self.session.title
-        ));
+        match isolated {
+            Some(Ok(dir)) => self.info(format!(
+                "Tab {} — {} · worktree {}",
+                self.tab + 1,
+                self.session.title,
+                dir.display()
+            )),
+            Some(Err(error)) => self.info(format!(
+                "Tab {} — {} · no isolated worktree: {error:#}",
+                self.tab + 1,
+                self.session.title
+            )),
+            None => self.info(format!(
+                "Tab {} — {} · alt+w closes · alt+arrows switch",
+                self.tab + 1,
+                self.session.title
+            )),
+        }
     }
 
     /// Close the active tab, saving its history first.

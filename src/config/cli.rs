@@ -36,6 +36,11 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub(super) no_save: bool,
 
+    /// Give this session its own git worktree and branch, and every tab
+    /// opened after it too, so tabs never share a checkout.
+    #[arg(long, global = true)]
+    pub(super) isolate: bool,
+
     /// Custom system prompt text, appended to the built-in one.
     #[arg(long, global = true)]
     pub(super) system_prompt: Option<String>,
@@ -102,6 +107,14 @@ mod tests {
         assert!(cli.resume);
         let cli = Cli::try_parse_from(["yopes"]).unwrap();
         assert!(!cli.resume);
+    }
+
+    #[test]
+    fn the_isolate_flag_parses() {
+        let cli = Cli::try_parse_from(["yopes", "--isolate"]).unwrap();
+        assert!(cli.isolate);
+        let cli = Cli::try_parse_from(["yopes"]).unwrap();
+        assert!(!cli.isolate);
     }
 
     #[test]

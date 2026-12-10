@@ -336,6 +336,9 @@ pub struct Config {
     pub ca_bundle: Option<String>,
     /// Extra headers sent on every provider request.
     pub headers: std::collections::BTreeMap<String, String>,
+    /// `--isolate`: every session, and every tab after it, edits its own git
+    /// worktree on its own branch.
+    pub isolate: bool,
 }
 
 pub struct Connection {
@@ -609,6 +612,7 @@ impl Config {
             proxy: network.proxy,
             ca_bundle: network.ca_bundle,
             headers: network.headers,
+            isolate: cli.isolate,
         })
     }
 }

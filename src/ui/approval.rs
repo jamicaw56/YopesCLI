@@ -125,6 +125,12 @@ pub(super) fn tool_result_lines(
     let border = if failed { error() } else { dim() };
     let call_id = message.tool_call_id.clone().unwrap_or_default();
     let expanded = app.expanded.contains(&call_id);
+    // A grep result is a match list, not something to read in the log: the
+    // call row above already shows the pattern, and a page of hits pushed the
+    // reply off screen. Errors still print.
+    if !failed && !expanded && matches!(call_name, Some("grep")) {
+        return Vec::new();
+    }
     // Only the lines the frame shows are normalized: a folded 5,000-line
     // result was split, truncated, and dropped again on every frame, which
     // is one of the things that made typing lag on a slow host.
@@ -151,7 +157,16 @@ pub(super) fn tool_result_lines(
             .collect();
     }
 
-    let color = if failed { error() } else { text() };
+    // Folded output recedes: the reply is the bright thing to read, the tool
+    // log behind it is context. An expanded result is being read on purpose,
+    // so it comes back up to full strength.
+    let color = if failed {
+        error()
+    } else if expanded {
+        text()
+    } else {
+        muted()
+    };
     let report = message
         .tool_call_id
         .as_deref()

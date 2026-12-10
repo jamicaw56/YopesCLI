@@ -41,6 +41,7 @@ mod music;
 mod pickers;
 mod progress;
 mod settings;
+mod skill;
 mod stats;
 mod style;
 mod tabs;
@@ -51,7 +52,8 @@ mod turn;
 use self::{
     agents::*, animate::*, approval::*, backdrop::*, changelog::*, composer::*, connect::*,
     dialog::*, footer::*, glow::*, header::*, help::*, landing::*, music::*, pickers::*,
-    progress::*, settings::*, stats::*, style::*, tabs::*, text::*, transcript::*, turn::*,
+    progress::*, settings::*, skill::*, stats::*, style::*, tabs::*, text::*, transcript::*,
+    turn::*,
 };
 
 /// How a `read_file` result surfaces in the transcript: quiet. The header and
@@ -84,8 +86,10 @@ fn is_hidden_tool(name: &str) -> bool {
 
 /// Rows of command text shown in the approval prompt before it stops.
 const MAX_APPROVAL_LINES: usize = 4;
-/// Tool output rows shown before the rest is collapsed.
-const TOOL_OUTPUT_PREVIEW_LINES: usize = 7;
+/// Tool output rows shown before the rest is collapsed. Kept short: a run of
+/// folded results must not out-weigh the reply between them, and a click
+/// still opens the whole result.
+const TOOL_OUTPUT_PREVIEW_LINES: usize = 3;
 /// Rows of the command palette shown before it scrolls: the list never eats
 /// more than this many transcript rows.
 const MAX_PALETTE_ROWS: usize = 10;
@@ -152,6 +156,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let palette = if app.show_help
         || app.changelog.is_some()
         || app.connect_open()
+        || app.skill_form_open()
         || app.approval.is_some()
         || picker.is_some()
         || session_picker.is_some()
@@ -198,11 +203,12 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     // The connect dialog is a docked box in the same slot as the palette: it
     // used to be a full-screen window over the session it was changing.
     let connect_height = connect_height(app);
+    let skill_height = skill_form_height(app);
     // Room for the box and its two borders. A short terminal gives the list
     // up to the transcript rather than pushing the composer off the screen.
     let popup_height =
         palette_height + picker_height + revert_height + timeline_height + agents_height;
-    let dock_height = popup_height.max(connect_height);
+    let dock_height = popup_height.max(connect_height).max(skill_height);
     let composer_height = composer_height(app, area.width, area.height);
     let progress_height = if tasks {
         if app.progress_collapsed {
@@ -295,7 +301,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     draw_transcript(frame, app, transcript_area);
 
     index += 1;
-    if connect_open {
+    if let Some(form) = app.skill_form.as_ref() {
+        draw_skill_form(frame, form, chunks[index]);
+        index += 1;
+    } else if connect_open {
         if let Some(connect) = app.connect_state() {
             draw_connect(frame, app, connect, app.spinner, chunks[index]);
         }

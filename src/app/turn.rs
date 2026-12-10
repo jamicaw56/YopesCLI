@@ -268,13 +268,6 @@ impl App {
         // Swap `[Image N]` placeholders back to their real paths: the model
         // and the transcript see the path, the composer never did.
         value = self.resolve_image_placeholders(value);
-        // `@path` mentions carry the file itself: one round trip saved per
-        // mentioned file, and what was attached is named in the transcript.
-        let (expanded, attached) = mentions::expand(&value, &self.working_dir);
-        if !attached.is_empty() {
-            value = expanded;
-            self.info(format!("Attached: {}", attached.join(", ")));
-        }
         // Tool calls the model already asked for keep their place: their
         // results must follow the assistant turn that asked for them, so a
         // message typed now queues for the continuation instead of landing
@@ -608,7 +601,18 @@ impl App {
                 return self.generate_image(&prompt);
             }
             "/agents" => self.open_agents_picker(),
-            "/skills" => self.show_skills(),
+            "/skills" => match parts
+                .next()
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "" | "list" => self.show_skills(),
+                "add" | "new" => self.open_skill_form(),
+                other => self.error(format!(
+                    "Unknown /skills action `{other}` · /skills or /skills add"
+                )),
+            },
             "/tools" => self.info(tools::custom_tools_summary()),
             "/mcp" => match parts
                 .next()
@@ -1068,6 +1072,7 @@ pub(crate) mod tests {
             ca_bundle: None,
             headers: Default::default(),
             chat_url: None,
+            isolate: false,
         };
         let backend = Backend::new(&config).expect("backend");
         App::new(
@@ -1083,7 +1088,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_mention_is_attached_to_the_sent_message() {
+    fn a_mention_stays_a_reference_in_the_sent_message() {
         let root = crate::temp::unique_dir("yopes-mention-submit");
         std::fs::write(root.join("a.rs"), "fn main() {}\n").unwrap();
         let mut app = test_app();
@@ -1103,7 +1108,9 @@ pub(crate) mod tests {
             "{}",
             sent.content
         );
-        assert!(sent.content.contains("fn main() {}"), "{}", sent.content);
+        // The mention stays a reference: the body is not pasted into the
+        // message, so the transcript shows only what the user typed.
+        assert_eq!(sent.content, "explain @a.rs");
         let _ = std::fs::remove_dir_all(root);
     }
 

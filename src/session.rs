@@ -203,6 +203,14 @@ pub struct Session {
     /// from instead of waiting for a typed prompt.
     #[serde(default, skip_serializing_if = "is_false")]
     pub interrupted: bool,
+    /// The isolated git worktree `--isolate` gave this session, when it has
+    /// one. Its tools resolve against it, and a resume returns there instead
+    /// of the main clone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<std::path::PathBuf>,
+    /// The branch that worktree holds, e.g. `yopes/session-1234`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
 }
 
 /// The first line of `text`, cut to `width` characters.
@@ -253,6 +261,8 @@ impl Session {
             delegations: Vec::new(),
             goal: None,
             interrupted: false,
+            worktree: None,
+            branch: None,
         }
     }
 

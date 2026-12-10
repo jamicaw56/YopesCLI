@@ -880,6 +880,7 @@ mod tests {
             ca_bundle: None,
             headers: Default::default(),
             chat_url: None,
+            isolate: false,
         };
         let backend = Backend::new(&app_config).expect("backend");
         let mut app = App::new(

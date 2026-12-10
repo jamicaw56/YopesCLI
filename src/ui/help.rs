@@ -61,6 +61,10 @@ pub(super) fn draw_help(frame: &mut Frame, app: &mut App, area: Rect) {
         help_section("commands"),
     ];
     for command in COMMANDS {
+        // /music is listed only once the player is turned on.
+        if command.name == "/music" && !app.music_enabled {
+            continue;
+        }
         lines.push(help_row(command.display_name(), command.description));
     }
     // The popup scrolls on a short terminal instead of clipping silently.
