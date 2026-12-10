@@ -119,11 +119,27 @@ pub fn preview(call: &ToolCall) -> String {
                 .and_then(|value| value.get("actions"))
                 .and_then(Value::as_array)
                 .map_or(0, Vec::len);
-            if steps == 0 {
-                format!("screenshot · {action}")
+            let field = |key: &str| arguments.as_ref().and_then(|value| value.get(key)).cloned();
+            let target = if field("virtual").and_then(|value| value.as_bool()) == Some(true) {
+                "virtual".to_owned()
+            } else if let Some(window) = field("window")
+                .and_then(|value| value.as_str().map(str::to_owned))
+                .filter(|window| !window.trim().is_empty())
+            {
+                format!("window {window}")
+            } else {
+                match field("screen").and_then(|value| value.as_u64()) {
+                    Some(screen) if screen > 0 => format!("display {screen}"),
+                    _ => "desktop".to_owned(),
+                }
+            };
+            if field("close").and_then(|value| value.as_bool()) == Some(true) {
+                "closes the virtual desktop".to_owned()
+            } else if steps == 0 {
+                format!("{target} · screenshot · {action}")
             } else {
                 format!(
-                    "{steps} step{} · {action}",
+                    "{target} · {steps} step{} · {action}",
                     if steps == 1 { "" } else { "s" }
                 )
             }

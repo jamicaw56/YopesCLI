@@ -238,7 +238,13 @@ pub fn system_prompt(prompt: Prompt, workspace: &Path) -> String {
              capture is of the window itself, so the system pointer does not move and nothing is \
              raised, which suits working in a window the user is watching. In that mode \
              coordinates are window client pixels and posted input may be ignored by apps that \
-             draw themselves. Every call asks the user \
+             draw themselves. Pass `virtual` to work on a virtual desktop instead: a separate \
+             Win32 desktop shown in a `Yopes Virtual Desktop` window, where `launch` starts \
+             programs and the call's steps act, so the user's own desktop, pointer and focus are \
+             untouched and they can watch or take over in that window; coordinates are that \
+             desktop's pixels, and a call that sets `close` and nothing else shuts it down. Name a \
+             `screen` (0-based display index) to confine a call to one monitor: the capture covers \
+             that display and every step is refused if it would land outside it. Every call asks the user \
              first; one call should do one visible thing. The result reports the frame origin and \
              size in screen pixels, the desktop bounds and where the agent's pointer ended up, so add the \
              frame origin to a pixel you pick in the image to get the coordinate to click. Crop \

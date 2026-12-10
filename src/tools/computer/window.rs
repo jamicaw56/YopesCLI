@@ -36,7 +36,7 @@ pub(super) struct Target {
 
 /// The C# the PowerShell scripts share: finding a window, posting input to it,
 /// drawing nothing, and the window's own capture with a screen fallback.
-const HELPERS: &str = r#"
+pub(super) const HELPERS: &str = r#"
 using System;
 using System.Drawing;
 using System.Drawing.Imaging;
@@ -61,6 +61,7 @@ public static class YopesWindowMode {
   [DllImport("user32.dll")] static extern bool IsWindow(IntPtr window);
   [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
   [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, IntPtr wparam, IntPtr lparam);
+  [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, EnumProc proc, IntPtr param);
   [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr window, ref POINT point);
   [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr window, ref POINT point);
   [DllImport("user32.dll")] static extern IntPtr ChildWindowFromPointEx(IntPtr parent, POINT point, uint flags);
@@ -68,6 +69,10 @@ public static class YopesWindowMode {
   [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(int thread, ref GUITHREADINFO info);
   [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr window, out RECT rect);
   [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr window, IntPtr hdc, uint flags);
+
+  // The window's own pixels onto a device context, for the virtual desktop's
+  // viewer to composite a background desktop it does not own the screen for.
+  public static bool RenderInto(IntPtr window, IntPtr hdc) { return PrintWindow(window, hdc, 2); }
 
   const uint MouseMove = 0x0200;
   const uint LeftDown = 0x0201, LeftUp = 0x0202;
@@ -125,7 +130,7 @@ public static class YopesWindowMode {
   }
 
   // Keys land in whatever control the window's own thread has focused.
-  static IntPtr Focused(IntPtr window) {
+  public static IntPtr Focused(IntPtr window) {
     int thread = GetWindowThreadProcessId(window, IntPtr.Zero);
     GUITHREADINFO info = new GUITHREADINFO();
     info.cbSize = Marshal.SizeOf(typeof(GUITHREADINFO));
@@ -133,8 +138,15 @@ public static class YopesWindowMode {
     return window;
   }
 
+  // The window's immediate children, so a caller can descend on its own.
+  public static IntPtr[] Children(IntPtr window) {
+    System.Collections.Generic.List<IntPtr> list = new System.Collections.Generic.List<IntPtr>();
+    EnumChildWindows(window, delegate(IntPtr child, IntPtr param) { list.Add(child); return true; }, IntPtr.Zero);
+    return list.ToArray();
+  }
+
   // The deepest child at a client point, in that child's own coordinates.
-  static IntPtr Locate(IntPtr window, int x, int y, out int childX, out int childY) {
+  public static IntPtr Locate(IntPtr window, int x, int y, out int childX, out int childY) {
     childX = x; childY = y;
     POINT point; point.X = x; point.Y = y;
     IntPtr child = ChildWindowFromPointEx(window, point, Skip);
@@ -235,6 +247,38 @@ public static class YopesWindowMode {
       }
       Pause(4);
     }
+  }
+
+  // Typed text posted straight to this window. A window on a desktop that is
+  // not the active one reports whatever its thread last focused, which is
+  // usually the frame around the editor, so the control that takes characters
+  // has to be named instead of looked up.
+  public static void TypeInto(IntPtr window, string text) {
+    foreach (char character in text) {
+      if (character == '\n') {
+        PostMessage(window, KeyDown, (IntPtr)13, (IntPtr)1);
+        PostMessage(window, Char, (IntPtr)13, (IntPtr)1);
+        PostMessage(window, KeyUp, (IntPtr)13, Up());
+      } else {
+        PostMessage(window, Char, (IntPtr)character, (IntPtr)1);
+      }
+      Pause(4);
+    }
+  }
+
+  public static void Press(IntPtr window, int virtualKey) {
+    PostMessage(window, KeyDown, (IntPtr)virtualKey, (IntPtr)1);
+    Pause(15);
+    PostMessage(window, KeyUp, (IntPtr)virtualKey, Up());
+  }
+
+  public static void PressChord(IntPtr window, int[] modifiers, int virtualKey) {
+    foreach (int modifier in modifiers) PostMessage(window, KeyDown, (IntPtr)modifier, (IntPtr)1);
+    Pause(10);
+    PostMessage(window, KeyDown, (IntPtr)virtualKey, (IntPtr)1);
+    Pause(15);
+    PostMessage(window, KeyUp, (IntPtr)virtualKey, Up());
+    for (int i = modifiers.Length - 1; i >= 0; i--) PostMessage(window, KeyUp, (IntPtr)modifiers[i], Up());
   }
 
   static bool Blank(Bitmap bitmap) {

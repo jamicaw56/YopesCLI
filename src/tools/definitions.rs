@@ -13,7 +13,7 @@ fn computer_use_schema() -> Value {
         "type": "function",
         "function": {
             "name": "computer_use",
-            "description": "Drive the desktop on Windows: point, click, scroll, drag, type text, press keys, wait between steps, focus a window and crop the capture to a region, then see the result. The agent has its own visible pointer: a click-through topmost arrow glides smoothly from point to point on the desktop (eased, drawn at about 60fps) and remains between calls, while mouse steps post button messages to the window under the point so the system cursor never moves and the person at the keyboard keeps their mouse. The arrow is also drawn into the capture as a highlighted cursor, with its hotspot on the point the call last aimed at. One screenshot is captured before the actions and one after; the 'after' screenshot is attached to this tool result so a vision-capable model sees what changed. The result reports the frame origin and size in screen pixels, the desktop bounds and where the agent's pointer ended up: add the frame origin to a pixel you pick in the image to get the screen coordinate to click. Coordinates are screen pixels, so the screenshot tells you where to aim. Windows only.",
+            "description": "Drive the desktop on Windows: point, click, scroll, drag, type text, press keys, wait between steps, focus a window and crop the capture to a region, then see the result. The agent has its own visible pointer: a click-through topmost arrow glides smoothly from point to point on the desktop (eased, drawn at about 60fps) and remains between calls, while mouse steps post button messages to the window under the point so the system cursor never moves and the person at the keyboard keeps their mouse. The arrow is also drawn into the capture as a highlighted cursor, with its hotspot on the point the call last aimed at. One screenshot is captured before the actions and one after; the 'after' screenshot is attached to this tool result so a vision-capable model sees what changed. The result reports the frame origin and size in screen pixels, the desktop bounds and where the agent's pointer ended up: add the frame origin to a pixel you pick in the image to get the screen coordinate to click. Coordinates are screen pixels, so the screenshot tells you where to aim. A call can name a target so it stays off the user's own desktop: `window` drives one window in the background, `virtual` runs everything on a separate virtual desktop shown in a `Yopes Virtual Desktop` window, launching programs there with `launch`, and `screen` confines the call to one display. Windows only.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -23,7 +23,7 @@ fn computer_use_schema() -> Value {
                     },
                     "screen": {
                         "type": "integer",
-                        "description": "Display to capture, 0-based, for multi-monitor desktops. Defaults to 0."
+                        "description": "Display of the real desktop to drive, 0-based: 0 is the primary display, 1 the second monitor. The capture covers that display, and every step is checked to stay inside its bounds, so a call that names a display cannot land on another monitor or on the main desktop. Leave it out to drive the whole desktop."
                     },
                     "region": {
                         "type": "object",
@@ -55,6 +55,21 @@ fn computer_use_schema() -> Value {
                     "window": {
                         "type": "string",
                         "description": "Drive this window in the background instead of the desktop: part of its title, matched case-insensitively on the visible top-level windows. The actions are posted to that window's handle, so the system pointer does not move and no window is raised, and the capture is of the window itself rather than the screen, so the person at the keyboard keeps their desktop and can still watch. Coordinates become window client pixels: the frame origin is (0, 0) and image pixel (x, y) is the client point to act on. A focus_window step retargets later steps to another window, still without raising it. Posted input is best-effort: plain Win32 controls accept it, while apps that draw themselves (Chromium, Electron, games) often ignore posted clicks and keys; the result says whether the window rendered itself or the screen was copied."
+                    },
+                    "virtual": {
+                        "type": "boolean",
+                        "description": "Run the call on a virtual desktop instead of the real one. The first call opens a `Yopes Virtual Desktop` window that shows a separate Win32 desktop; programs from `launch` open there, the steps act there, and the capture is that desktop. The user's own desktop, pointer and focus are untouched, and they can watch and take over in the window. Coordinates are virtual-desktop pixels: (0, 0) is that desktop's top-left corner, not the screen's. Plain Win32 windows (Notepad, WinForms, a test program of your own) render there; windows that draw themselves through the compositor (Chromium, Electron, UWP) show as a labelled placeholder and stay blank, so drive those on the real desktop or with `window`. The desktop is reused by later calls until `close`."
+                    },
+                    "launch": {
+                        "type": "array",
+                        "items": {
+                            "type": "string"
+                        },
+                        "description": "Command lines to start on the virtual desktop before the actions, at most 8, such as `notepad.exe` or a path to a program under test. Needs `virtual: true`."
+                    },
+                    "close": {
+                        "type": "boolean",
+                        "description": "Shut the virtual desktop down: every program on it, its desktop and its `Yopes Virtual Desktop` window. Send it on its own; a later `virtual` call starts a fresh one."
                     },
                     "actions": {
                         "type": "array",

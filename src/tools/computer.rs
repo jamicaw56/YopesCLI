@@ -28,6 +28,8 @@ use super::{parse, truncate_output};
 
 #[cfg(any(windows, test))]
 mod cursor;
+#[cfg(windows)]
+mod virtual_desktop;
 #[cfg(any(windows, test))]
 mod window;
 
@@ -57,9 +59,23 @@ struct ComputerUseArgs {
     /// and no window is raised, and the capture comes from the window itself.
     #[serde(default)]
     window: Option<String>,
+    /// Run the call on a virtual desktop instead of the real one: a separate
+    /// Win32 desktop shown in its own `Yopes Virtual Desktop` window, where the
+    /// programs `launch` names open and where nothing the call does reaches
+    /// the user's desktop, pointer or focus.
+    #[serde(default, rename = "virtual")]
+    virtual_desktop: bool,
+    /// Programs to start on the virtual desktop before the actions run, as
+    /// command lines such as `notepad.exe`.
+    #[serde(default)]
+    launch: Vec<String>,
+    /// Shut the virtual desktop down: its programs, its desktop and its viewer
+    /// window. A `close` call carries nothing else.
+    #[serde(default)]
+    close: bool,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, serde::Serialize)]
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
 struct Region {
     x: i32,
@@ -71,7 +87,7 @@ struct Region {
 /// The fields are read by the Windows script builder and by the tests. A
 /// non-test Linux build has neither, so the enum is allowed to keep them:
 /// they are what `serde` deserializes the model's arguments into.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, serde::Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
 enum Step {
@@ -125,7 +141,7 @@ enum Step {
     FocusWindow { title: String },
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Button {
     #[default]
@@ -200,16 +216,107 @@ pub(super) fn computer_use(arguments: &str) -> anyhow::Result<String> {
             "screen picks a display for a desktop capture; a window target names the window itself"
         );
     }
-    if args.actions.is_empty() && intent.is_empty() {
+    // A virtual call owns a desktop of its own, so it cannot also name a real
+    // window or a real display, and the programs it launches belong to it.
+    if args.virtual_desktop {
+        if window.is_some() {
+            anyhow::bail!(
+                "`virtual` runs the call on its own desktop; drop `window` and use a focus_window \
+                 step to pick a window on that desktop"
+            );
+        }
+        if args.screen != 0 {
+            anyhow::bail!(
+                "`virtual` runs the call on its own desktop, not on a display of the real one; \
+                 drop `screen`"
+            );
+        }
+        if args.launch.len() > virtual_desktop::MAX_LAUNCH {
+            anyhow::bail!(
+                "one call may launch at most {} programs on the virtual desktop (got {})",
+                virtual_desktop::MAX_LAUNCH,
+                args.launch.len()
+            );
+        }
+        for command in &args.launch {
+            let trimmed = command.trim();
+            if trimmed.is_empty() {
+                anyhow::bail!("a launch entry needs a command line such as `notepad.exe`");
+            }
+            if trimmed.chars().count() > virtual_desktop::MAX_LAUNCH_CHARS {
+                anyhow::bail!(
+                    "one launch command line may carry at most {} characters",
+                    virtual_desktop::MAX_LAUNCH_CHARS
+                );
+            }
+        }
+        if args.close && (!args.launch.is_empty() || !args.actions.is_empty() || !intent.is_empty())
+        {
+            anyhow::bail!(
+                "`close` shuts the virtual desktop down; send it on its own, without launch or \
+                 actions"
+            );
+        }
+    } else {
+        if args.close {
+            anyhow::bail!("`close` only applies to a virtual desktop: add `\"virtual\": true`");
+        }
+        if !args.launch.is_empty() {
+            anyhow::bail!(
+                "`launch` starts programs on the virtual desktop: add `\"virtual\": true`"
+            );
+        }
+    }
+    if args.actions.is_empty() && intent.is_empty() && !args.close {
         anyhow::bail!("computer_use needs an action: describe it, or list the actions to run");
     }
     let settle = args.settle_ms.unwrap_or(DEFAULT_SETTLE_MS).min(MAX_WAIT_MS);
+
+    // A virtual desktop of the call's own: the viewer window is the only
+    // thing it puts on the user's screen, and its programs live elsewhere.
+    if args.virtual_desktop {
+        #[cfg(windows)]
+        {
+            return virtual_desktop::run(&intent, &args, settle);
+        }
+        #[cfg(not(windows))]
+        {
+            anyhow::bail!("computer_use is only implemented on Windows")
+        }
+    }
 
     // One window, driven in the background: posted input, no focus change, and
     // a capture of the window itself, so the person at the keyboard keeps both
     // their pointer and a view of what the agent is doing.
     if let Some(title) = window {
         return background(title, &intent, &args, settle);
+    }
+
+    // A call that names a display stays on it: a step outside the display
+    // would land on another monitor's desktop, which is exactly what naming a
+    // display is meant to rule out.
+    if args.screen > 0 && !args.actions.is_empty() {
+        let bounds = display_bounds(args.screen)?;
+        for step in &args.actions {
+            if matches!(step, Step::FocusWindow { .. }) {
+                anyhow::bail!(
+                    "a focus_window step raises a window anywhere on the desktop, which this \
+                     call's `screen` cannot confine; drop the step or drop `screen`"
+                );
+            }
+            if let Some((x, y)) = outside(step, bounds) {
+                anyhow::bail!(
+                    "({x}, {y}) is outside display {} ({}x{} at ({}, {})); this call named that \
+                     display, so every step must stay inside it — aim inside those bounds, or drop \
+                     `screen` to drive the whole desktop",
+                    args.screen,
+                    bounds.2,
+                    bounds.3,
+                    bounds.0,
+                    bounds.1
+                );
+            }
+        }
     }
 
     // The "before" capture proves the desktop answered; the model receives
@@ -257,6 +364,12 @@ pub(super) fn computer_use(arguments: &str) -> anyhow::Result<String> {
     // frame sits in screen pixels, how big the desktop is, and where the
     // pointer ended up after the steps.
     report.push_str(&before.describe());
+    if args.screen > 0 {
+        report.push_str(&format!(
+            "Display: {} — every step was checked to stay inside it\n",
+            args.screen
+        ));
+    }
     report.push_str(&cursor_line(pointer, marked));
     report.push_str("After: ");
     report.push_str(&after.path.display().to_string());
@@ -720,6 +833,85 @@ fn parse_geometry(stdout: &str) -> Option<Geometry> {
 #[cfg(not(windows))]
 fn screenshot(_screen: u32, _region: Option<Region>) -> anyhow::Result<Shot> {
     anyhow::bail!("computer_use is only implemented on Windows")
+}
+
+/// The bounds of one display, in screen pixels. `screen` is the index
+/// `System.Windows.Forms.Screen` reports, 0 being the primary display.
+#[cfg(windows)]
+fn display_bounds(screen: u32) -> anyhow::Result<(i32, i32, u32, u32)> {
+    let script = format!(
+        "Add-Type -AssemblyName System.Windows.Forms;\n\
+         $screens = [System.Windows.Forms.Screen]::AllScreens;\n\
+         if ({screen} -ge $screens.Count) {{ [Console]::Error.Write('no screen {screen} on this desktop'); exit 3 }}\n\
+         $bounds = $screens[{screen}].Bounds;\n\
+         Write-Output ('bounds ' + $bounds.X + ' ' + $bounds.Y + ' ' + $bounds.Width + ' ' + $bounds.Height);\n\
+         exit 0;"
+    );
+    let stdout = run_script(&script)?;
+    parse_bounds(&stdout).ok_or_else(|| {
+        anyhow::anyhow!(
+            "could not read the bounds of display {screen} from `{}`",
+            stdout.trim()
+        )
+    })
+}
+
+#[cfg(not(windows))]
+fn display_bounds(screen: u32) -> anyhow::Result<(i32, i32, u32, u32)> {
+    let _ = screen;
+    anyhow::bail!("computer_use is only implemented on Windows")
+}
+
+/// Read the `bounds x y width height` line the display script prints.
+#[cfg(any(windows, test))]
+fn parse_bounds(stdout: &str) -> Option<(i32, i32, u32, u32)> {
+    let line = stdout
+        .lines()
+        .map(str::trim)
+        .find_map(|line| line.strip_prefix("bounds "))?;
+    let parts: Vec<&str> = line.split_whitespace().collect();
+    if parts.len() < 4 {
+        return None;
+    }
+    Some((
+        parts.first()?.parse().ok()?,
+        parts.get(1)?.parse().ok()?,
+        parts.get(2)?.parse().ok()?,
+        parts.get(3)?.parse().ok()?,
+    ))
+}
+
+/// Every point a step acts on, in screen pixels. A `wait`, a `focus_window`
+/// and the typing steps act on no point of their own.
+#[cfg(any(windows, test))]
+fn step_points(step: &Step) -> Vec<(i32, i32)> {
+    match step {
+        Step::Move { x, y }
+        | Step::Click { x, y, .. }
+        | Step::DoubleClick { x, y }
+        | Step::Scroll { x, y, .. } => vec![(*x, *y)],
+        Step::Drag {
+            from_x,
+            from_y,
+            to_x,
+            to_y,
+            ..
+        } => vec![(*from_x, *from_y), (*to_x, *to_y)],
+        Step::Type { .. } | Step::Key { .. } | Step::Wait { .. } | Step::FocusWindow { .. } => {
+            Vec::new()
+        }
+    }
+}
+
+/// The first point of `step` that falls outside `bounds`, if any.
+#[cfg(any(windows, test))]
+fn outside(step: &Step, bounds: (i32, i32, u32, u32)) -> Option<(i32, i32)> {
+    let (left, top) = (i64::from(bounds.0), i64::from(bounds.1));
+    let (right, bottom) = (left + i64::from(bounds.2), top + i64::from(bounds.3));
+    step_points(step).into_iter().find(|(x, y)| {
+        let (x, y) = (i64::from(*x), i64::from(*y));
+        x < left || y < top || x >= right || y >= bottom
+    })
 }
 
 /// A PowerShell single-quoted literal: `'` doubles, so a path or a piece of
@@ -1581,5 +1773,139 @@ mod tests {
             screenshot_path(&format!("{report}After: C:\\Temp\\a.png")),
             Some("C:\\Temp\\a.png".to_owned())
         );
+    }
+
+    #[test]
+    fn a_display_target_keeps_every_step_inside_that_display() {
+        let bounds = (-1920, 0, 1920, 1080);
+        assert_eq!(
+            super::parse_bounds("noise\nbounds -1920 0 1920 1080\n"),
+            Some(bounds)
+        );
+        assert_eq!(super::parse_bounds("bounds 0 0 1920"), None);
+        assert_eq!(super::parse_bounds("nothing here"), None);
+        let click = super::Step::Click {
+            x: -100,
+            y: 900,
+            button: super::Button::Left,
+            count: 1,
+        };
+        assert_eq!(super::outside(&click, bounds), None);
+        // A point on another monitor is refused, and named, before it runs.
+        let stray = super::Step::Click {
+            x: 100,
+            y: 900,
+            button: super::Button::Left,
+            count: 1,
+        };
+        assert_eq!(super::outside(&stray, bounds), Some((100, 900)));
+        // A drag is checked at both ends: the release can leave the display
+        // even when the press was inside it.
+        let drag = super::Step::Drag {
+            from_x: -100,
+            from_y: 900,
+            to_x: 100,
+            to_y: 900,
+            button: super::Button::Left,
+        };
+        assert_eq!(super::outside(&drag, bounds), Some((100, 900)));
+        // Steps that act on no point of their own cannot stray.
+        assert_eq!(super::outside(&super::Step::Wait { ms: 10 }, bounds), None);
+        // The right and bottom edges belong to the next display.
+        let corner = super::Step::Move { x: 0, y: 1080 };
+        assert_eq!(super::outside(&corner, bounds), Some((0, 1080)));
+    }
+
+    #[test]
+    fn a_virtual_call_refuses_arguments_that_belong_elsewhere() {
+        // Each of these names a target that contradicts `virtual`, or uses a
+        // virtual-only argument without it.
+        for request in [
+            r#"{"action":"x","virtual":true,"window":"Notepad"}"#,
+            r#"{"action":"x","virtual":true,"screen":1}"#,
+            r#"{"action":"x","launch":["notepad.exe"]}"#,
+            r#"{"action":"x","close":true}"#,
+            r#"{"action":"x","virtual":true,"launch":["   "]}"#,
+            r#"{"action":"x","virtual":true,"close":true}"#,
+            r#"{"action":"x","virtual":true,"launch":["a","b","c","d","e","f","g","h","i"]}"#,
+        ] {
+            assert!(super::computer_use(request).is_err(), "{request}");
+        }
+        // The message names the argument that is wrong, so the next call can
+        // be fixed without guessing.
+        let error = super::computer_use(r#"{"action":"x","launch":["notepad.exe"]}"#)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("virtual"), "{error}");
+        let error = super::computer_use(r#"{"action":"x","virtual":true,"screen":1}"#)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("screen"), "{error}");
+    }
+
+    #[test]
+    fn a_step_serializes_into_the_shape_the_virtual_desktop_reads() {
+        let parsed: super::ComputerUseArgs = serde_json::from_str(
+            r#"{"action":"x","virtual":true,"launch":["notepad.exe"],"actions":[
+                {"type":"click","x":3,"y":4,"button":"right","count":2},
+                {"type":"type","text":"hi"},
+                {"type":"drag","from_x":1,"from_y":2,"to_x":3,"to_y":4},
+                {"type":"wait","ms":250}
+            ]}"#,
+        )
+        .unwrap();
+        assert!(parsed.virtual_desktop);
+        assert_eq!(parsed.launch, vec!["notepad.exe".to_owned()]);
+        let click = serde_json::to_value(&parsed.actions[0]).unwrap();
+        assert_eq!(click["type"], "click");
+        assert_eq!(click["x"], 3);
+        assert_eq!(click["button"], "right");
+        assert_eq!(click["count"], 2);
+        let typed = serde_json::to_value(&parsed.actions[1]).unwrap();
+        assert_eq!(typed["type"], "type");
+        assert_eq!(typed["text"], "hi");
+        let drag = serde_json::to_value(&parsed.actions[2]).unwrap();
+        assert_eq!(drag["from_x"], 1);
+        assert_eq!(drag["to_y"], 4);
+        let wait = serde_json::to_value(&parsed.actions[3]).unwrap();
+        assert_eq!(wait["ms"], 250);
+    }
+
+    /// The whole virtual desktop, for real: the viewer window comes up, a
+    /// program starts on the hidden desktop, typing reaches it, the frame is
+    /// captured and the desktop shuts down. Left out of a normal run because
+    /// it opens a window on whatever desktop the tests run on.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "opens the Yopes Virtual Desktop window on this desktop"]
+    fn the_virtual_desktop_starts_launches_types_and_closes() {
+        let started = super::computer_use(
+            r#"{"action":"open notepad on the virtual desktop","virtual":true,"launch":["notepad.exe"],"settle_ms":2500}"#,
+        )
+        .expect("starting the virtual desktop");
+        assert!(started.contains("Mode: virtual"), "{started}");
+        // Windows 11 Notepad restores the unsaved tabs of earlier launches, so
+        // the desktop may hold more than the one window this call started; what
+        // matters is that the launched program has a window there.
+        assert!(started.contains("Notepad"), "{started}");
+        assert!(!started.contains("Windows: none"), "{started}");
+        let first = screenshot_path(&started).expect("capture path");
+        assert!(std::path::Path::new(&first).is_file(), "{first}");
+        println!("started");
+
+        let typed = super::computer_use(
+            r#"{"action":"click into the document and type","virtual":true,"actions":[{"type":"click","x":640,"y":400},{"type":"type","text":"hello from the virtual desktop"}],"settle_ms":600}"#,
+        )
+        .expect("clicking and typing on the virtual desktop");
+        assert!(typed.contains("After: "), "{typed}");
+        assert!(typed.contains("Mode: virtual"), "{typed}");
+        // The characters have to reach a text control, not the frame around it.
+        assert!(typed.contains("Typed into: `"), "{typed}");
+        println!("{typed}");
+        println!("typed");
+
+        let closed = super::computer_use(r#"{"virtual":true,"close":true}"#).expect("closing");
+        assert!(closed.contains("closed"), "{closed}");
+        println!("closed");
     }
 }
