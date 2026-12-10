@@ -45,10 +45,6 @@ const DESKTOP: &str = "YopesVirtual";
 /// The size of the virtual desktop, in its own pixels.
 const WIDTH: u32 = 1280;
 const HEIGHT: u32 = 800;
-/// The most programs one call may launch.
-pub(super) const MAX_LAUNCH: usize = 8;
-/// The longest command line one `launch` entry may carry.
-pub(super) const MAX_LAUNCH_CHARS: usize = 512;
 /// How long the host gets to come up: it compiles its C# and creates a desktop.
 const START_LIMIT: Duration = Duration::from_secs(40);
 /// How long one request may take. A `steps` request carries the call's waits,

@@ -161,6 +161,10 @@ const fn default_wait_ms() -> u64 {
 /// The most steps one call may carry: a runaway plan must not hold the
 /// pointer for minutes.
 const MAX_STEPS: usize = 32;
+/// The most programs one call may launch on the virtual desktop.
+const MAX_LAUNCH: usize = 8;
+/// The longest one launch command line may be.
+const MAX_LAUNCH_CHARS: usize = 512;
 /// The longest text one `type` step may send.
 const MAX_TYPE_CHARS: usize = 4_000;
 /// The longest one `wait` step may pause, or one call may settle after its
@@ -231,10 +235,10 @@ pub(super) fn computer_use(arguments: &str) -> anyhow::Result<String> {
                  drop `screen`"
             );
         }
-        if args.launch.len() > virtual_desktop::MAX_LAUNCH {
+        if args.launch.len() > MAX_LAUNCH {
             anyhow::bail!(
                 "one call may launch at most {} programs on the virtual desktop (got {})",
-                virtual_desktop::MAX_LAUNCH,
+                MAX_LAUNCH,
                 args.launch.len()
             );
         }
@@ -243,10 +247,10 @@ pub(super) fn computer_use(arguments: &str) -> anyhow::Result<String> {
             if trimmed.is_empty() {
                 anyhow::bail!("a launch entry needs a command line such as `notepad.exe`");
             }
-            if trimmed.chars().count() > virtual_desktop::MAX_LAUNCH_CHARS {
+            if trimmed.chars().count() > MAX_LAUNCH_CHARS {
                 anyhow::bail!(
                     "one launch command line may carry at most {} characters",
-                    virtual_desktop::MAX_LAUNCH_CHARS
+                    MAX_LAUNCH_CHARS
                 );
             }
         }
@@ -883,7 +887,6 @@ fn parse_bounds(stdout: &str) -> Option<(i32, i32, u32, u32)> {
 
 /// Every point a step acts on, in screen pixels. A `wait`, a `focus_window`
 /// and the typing steps act on no point of their own.
-#[cfg(any(windows, test))]
 fn step_points(step: &Step) -> Vec<(i32, i32)> {
     match step {
         Step::Move { x, y }
@@ -904,7 +907,6 @@ fn step_points(step: &Step) -> Vec<(i32, i32)> {
 }
 
 /// The first point of `step` that falls outside `bounds`, if any.
-#[cfg(any(windows, test))]
 fn outside(step: &Step, bounds: (i32, i32, u32, u32)) -> Option<(i32, i32)> {
     let (left, top) = (i64::from(bounds.0), i64::from(bounds.1));
     let (right, bottom) = (left + i64::from(bounds.2), top + i64::from(bounds.3));
