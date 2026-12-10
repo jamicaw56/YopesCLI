@@ -56,9 +56,17 @@ pub(super) fn run_command(arguments: &str) -> Result<String> {
     spawned_pids().entry(owner).or_default().push(child.id());
     let started = Instant::now();
     let mut timed_out = false;
+    let mut interrupted = false;
     let status = loop {
         if let Some(status) = child.try_wait().context("waiting for the command")? {
             break Some(status);
+        }
+        // Esc kills the command from inside its own wait loop, so the turn is
+        // free again within one poll interval instead of after the timeout.
+        if is_interrupted() {
+            kill_process_tree(&mut child);
+            interrupted = true;
+            break None;
         }
         if started.elapsed() >= Duration::from_secs(timeout) {
             kill_process_tree(&mut child);
@@ -76,6 +84,18 @@ pub(super) fn run_command(arguments: &str) -> Result<String> {
 
     let output = read_log(&log_path);
     let _ = fs::remove_file(&log_path);
+    // An interrupt answers as an error: a retry would be exactly what the
+    // user just stopped. What the command printed so far still goes along.
+    if interrupted {
+        bail!(
+            "The user interrupted this tool call. Wait for their next instruction.{}",
+            if output.is_empty() {
+                String::new()
+            } else {
+                format!("\n{output}")
+            }
+        );
+    }
     let mut result = String::new();
     if timed_out {
         result.push_str(&format!("Command timed out after {timeout}s.\n"));

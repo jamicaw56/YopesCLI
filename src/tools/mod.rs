@@ -25,9 +25,11 @@ mod web;
 
 use std::{
     cell::RefCell,
+    collections::HashSet,
     env, fs,
     io::Read,
     path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard, OnceLock},
 };
 
 pub(crate) use computer::screenshot_path;
@@ -154,6 +156,47 @@ pub fn workspace() -> PathBuf {
     WORKSPACE
         .with(|cell| cell.borrow().clone())
         .unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+}
+
+/// The sessions whose foreground tool work the user interrupted with Esc.
+///
+/// A `spawn_blocking` call cannot be cancelled from the event loop, so the
+/// interrupt lands here and every long-running tool polls it: the walkers
+/// (`grep`, `glob`, `read_all`) bail at the next directory or file, and a
+/// running command is killed from inside its own wait loop. Scoped by session
+/// id, exactly like the pid registry, so one tab's Esc never stops another
+/// tab's tool.
+static INTERRUPTED: OnceLock<Mutex<HashSet<u64>>> = OnceLock::new();
+
+fn interrupted() -> MutexGuard<'static, HashSet<u64>> {
+    INTERRUPTED
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Record that session `session_id`'s running tool work must stop.
+pub fn request_interrupt(session_id: u64) {
+    interrupted().insert(session_id);
+}
+
+/// Forget an earlier interrupt: a new turn or a new tool call starts clean.
+pub fn clear_interrupt(session_id: u64) {
+    interrupted().remove(&session_id);
+}
+
+/// Whether the tool running on this thread has been interrupted.
+pub fn is_interrupted() -> bool {
+    interrupted().contains(&current_owner())
+}
+
+/// Stop here when the user interrupted this tool: the message becomes the
+/// tool result, so the model sees what happened instead of a silent hang.
+pub fn check_interrupt() -> Result<()> {
+    if is_interrupted() {
+        bail!("The user interrupted this tool call. Wait for their next instruction.");
+    }
+    Ok(())
 }
 
 /// Common model slips mapped to the real tool name, so a near miss still runs.
@@ -1102,5 +1145,82 @@ mod tests {
         assert_eq!(super::canonical_tool_name("bash"), "run_command");
         assert_eq!(super::canonical_tool_name("readfile"), "read_file");
         assert_eq!(super::canonical_tool_name("read_file"), "read_file");
+    }
+
+    #[test]
+    fn an_interrupt_belongs_to_the_session_that_asked() {
+        // Esc in one tab flags that session only: another tab's tool task
+        // keeps running, exactly like the pid registry.
+        super::scoped_owner(91_001, || {
+            assert!(!super::is_interrupted());
+            super::request_interrupt(91_002);
+            assert!(!super::is_interrupted());
+            super::request_interrupt(91_001);
+            assert!(super::is_interrupted());
+            let error = super::check_interrupt().unwrap_err().to_string();
+            assert!(error.contains("interrupted"), "{error}");
+            // A new turn starts clean.
+            super::clear_interrupt(91_001);
+            assert!(!super::is_interrupted());
+            super::clear_interrupt(91_002);
+        });
+    }
+
+    #[test]
+    fn an_interrupt_stops_a_search_mid_walk() {
+        use super::{clear_interrupt, execute, request_interrupt, scoped_owner};
+        let dir = std::env::temp_dir().join(format!("yopes-interrupt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("deep")).unwrap();
+        std::fs::write(dir.join("deep/f.txt"), "needle in here\n").unwrap();
+        let call = ToolCall::new(
+            "call_40",
+            "grep",
+            json!({ "pattern": "needle", "path": "deep" }).to_string(),
+        );
+        scoped_owner(91_003, || {
+            // Uninterrupted, the search finds the hit.
+            let found = execute(&call, None, &dir).unwrap();
+            assert!(found.contains("needle in here"), "{found}");
+            // The interrupt is checked before the walk descends, so the call
+            // answers instead of walking the tree to the end.
+            request_interrupt(91_003);
+            let error = execute(&call, None, &dir).unwrap_err().to_string();
+            assert!(error.contains("interrupted"), "{error}");
+            clear_interrupt(91_003);
+            assert!(execute(&call, None, &dir).is_ok(), "cleared interrupt");
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_interrupt_kills_a_running_command() {
+        use super::{clear_interrupt, execute, request_interrupt, scoped_owner};
+        use std::time::{Duration, Instant};
+        let dir = std::env::temp_dir().join(format!("yopes-kill-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        // A command that would outlive the test on its own.
+        #[cfg(windows)]
+        let slow = "ping -n 20 127.0.0.1";
+        #[cfg(not(windows))]
+        let slow = "sleep 20";
+        let call = ToolCall::new(
+            "call_41",
+            "run_command",
+            json!({ "command": slow, "timeout_seconds": 30 }).to_string(),
+        );
+        let started = Instant::now();
+        scoped_owner(91_004, || {
+            request_interrupt(91_004);
+            let error = execute(&call, None, &dir).unwrap_err().to_string();
+            assert!(error.contains("interrupted"), "{error}");
+            clear_interrupt(91_004);
+        });
+        assert!(
+            started.elapsed() < Duration::from_secs(15),
+            "the interrupt waited for the command: {:?}",
+            started.elapsed()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

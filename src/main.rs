@@ -762,7 +762,11 @@ fn dispatch(
                 // A long build must not hold the event loop: the command runs
                 // on the blocking pool and the result lands in its session.
                 let joined = tokio::task::spawn_blocking(move || {
-                    tools::run_user_command(&command, &workspace)
+                    // Registered under this tab's session, so Esc kills the
+                    // command the user is watching and no other tab's.
+                    tools::scoped_owner(session_id, || {
+                        tools::run_user_command(&command, &workspace)
+                    })
                 })
                 .await;
                 let _ = sender.send((session_id, flatten_joined(joined, "command")));

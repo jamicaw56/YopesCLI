@@ -370,6 +370,9 @@ impl App {
             }
         }
         let messages = self.session.messages.clone();
+        // A fresh turn starts clean: an interrupt aimed at the previous one
+        // must not abort the first tool the model calls now.
+        tools::clear_interrupt(self.session.id);
         self.begin_request(messages, None)
     }
 
@@ -888,6 +891,9 @@ impl App {
         }
         self.notice = None;
         self.user_command_running = true;
+        // A command typed after an Esc is a fresh request: the previous
+        // interrupt must not kill it before it starts.
+        tools::clear_interrupt(self.session.id);
         let user_msg = Message::new(Role::User, format!("$ {command}"));
         self.session.messages.push(user_msg);
         self.follow_tail = true;
@@ -932,6 +938,10 @@ impl App {
     /// turn hostage — and other tabs' running commands stay untouched.
     pub(crate) fn interrupt_tools(&mut self) -> Action {
         self.discard_pending_tools("The user interrupted before this tool could run.");
+        // The in-process tools (grep, glob, read_all) and the command wait
+        // loops poll this flag: their task cannot be cancelled from the event
+        // loop, so they stop themselves on the next check.
+        tools::request_interrupt(self.session.id);
         if self.user_command_running {
             self.user_command_running = false;
         }
@@ -1459,6 +1469,41 @@ pub(crate) mod tests {
             .find(|message| message.role == Role::User)
             .expect("the steer reached the conversation");
         assert_eq!(sent.content, "different approach: keep the old bar");
+    }
+
+    /// Esc during a tool run has to reach the tool task itself: the task is on
+    /// the blocking pool, so the flag is what stops a grep or a command.
+    #[test]
+    fn esc_while_a_tool_runs_flags_its_session_and_the_next_turn_clears_it() {
+        let mut app = test_app();
+        streaming_with_a_pending_write(&mut app);
+        // A tool runs after its stream finished, so the ESC below belongs to
+        // the tool and not to a reply still arriving.
+        app.active = None;
+        app.running_tool = Some(RunningTool {
+            existed: false,
+            before: None,
+            targets: Vec::new(),
+            call: ToolCall::new("call-running", "grep", "{}".to_owned()),
+            started: Instant::now(),
+        });
+        let action = app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(
+            matches!(action, Action::KillCommands(_)),
+            "Esc interrupts the running tool"
+        );
+        assert!(app.running_tool.is_some(), "the UI keeps showing it");
+        // The flag is the session's, so the running tool task sees it.
+        let session_id = app.session.id;
+        crate::tools::scoped_owner(session_id, || {
+            assert!(crate::tools::is_interrupted(), "the tool task stops")
+        });
+        // A new turn starts clean instead of aborting the next tool.
+        let action = app.begin_turn();
+        assert!(matches!(action, Action::Start { .. }));
+        crate::tools::scoped_owner(session_id, || {
+            assert!(!crate::tools::is_interrupted(), "cleared by the new turn")
+        });
     }
 
     #[test]

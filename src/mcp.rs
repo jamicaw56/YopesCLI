@@ -39,6 +39,9 @@ const PROTOCOL_VERSION: &str = "2025-06-18";
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
 /// Seconds a `tools/call` may run before it is reported as a timeout.
 const DEFAULT_CALL_TIMEOUT: u64 = 60;
+/// How long one transport wait lasts before the interrupt flag is read again:
+/// short enough that Esc feels immediate, long enough not to spin.
+const INTERRUPT_SLICE: Duration = Duration::from_millis(100);
 /// Provider function names stop at 64 characters.
 const MAX_TOOL_NAME: usize = 64;
 /// How many `nextCursor` pages one listing may follow.
@@ -930,7 +933,13 @@ impl Client {
                     timeout.as_secs()
                 );
             }
-            let Some(message) = self.transport.recv(left)? else {
+            // Esc reaches this wait: a server that hangs must not hold the
+            // turn for the whole timeout, so the wait is sliced and the
+            // interrupt flag is read between slices.
+            if crate::tools::is_interrupted() {
+                bail!("The user interrupted this tool call. Wait for their next instruction.");
+            }
+            let Some(message) = self.transport.recv(left.min(INTERRUPT_SLICE))? else {
                 // A streamed transport waits inside `recv`; the HTTP one
                 // returned from `send` already and has nothing left to wait for.
                 if self.transport.kind() == "http" {

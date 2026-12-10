@@ -22,6 +22,10 @@ const SKIP_DIRS: [&str; 7] = [
 const MAX_GLOB_ENTRIES: usize = 500;
 const MAX_WALKED_ENTRIES: usize = 20_000;
 const MAX_WALK_DEPTH: usize = 32;
+/// How many walked entries pass between two interrupt checks: often enough to
+/// feel instant, rare enough that the registry lock never shows up in a
+/// profile.
+const INTERRUPT_EVERY: usize = 256;
 
 pub(super) fn glob(arguments: &str) -> Result<String> {
     let args: GlobArgs = parse(arguments)?;
@@ -73,6 +77,9 @@ fn walk_glob(
     if matches.len() >= MAX_GLOB_ENTRIES || display.matches('/').count() >= MAX_WALK_DEPTH {
         return Ok(());
     }
+    // One check per directory: an Esc stops the walk at the next step instead
+    // of after the whole tree.
+    check_interrupt()?;
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
         // An unreadable directory never stops the walk.
@@ -83,6 +90,9 @@ fn walk_glob(
         *walked += 1;
         if *walked > MAX_WALKED_ENTRIES {
             bail!("search stopped after {MAX_WALKED_ENTRIES} entries; use a narrower pattern");
+        }
+        if *walked % INTERRUPT_EVERY == 0 {
+            check_interrupt()?;
         }
         let name = entry.file_name().to_string_lossy().to_string();
         let is_dir = entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false);
@@ -261,6 +271,8 @@ fn walk_grep(
     if matches.len() >= MAX_GREP_MATCHES || display.matches('/').count() >= MAX_WALK_DEPTH {
         return Ok(());
     }
+    // Esc during a broad search stops it at the next directory.
+    check_interrupt()?;
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(_) => return Ok(()),
@@ -270,6 +282,9 @@ fn walk_grep(
         *walked += 1;
         if *walked > MAX_WALKED_ENTRIES {
             bail!("search stopped after {MAX_WALKED_ENTRIES} entries; use a narrower path");
+        }
+        if *walked % INTERRUPT_EVERY == 0 {
+            check_interrupt()?;
         }
         let name = entry.file_name().to_string_lossy().to_string();
         let is_dir = entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false);
@@ -306,6 +321,8 @@ fn walk_grep(
         if metadata.len() > MAX_GREP_FILE_BYTES {
             continue;
         }
+        // A big file or a slow disk must not outlast an interrupt.
+        check_interrupt()?;
         let bytes = match fs::read(&full) {
             Ok(bytes) => bytes,
             Err(_) => continue,

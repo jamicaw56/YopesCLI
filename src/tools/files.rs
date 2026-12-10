@@ -305,6 +305,8 @@ pub(super) fn read_all(arguments: &str) -> Result<String> {
     let mut queue = VecDeque::from([directory.clone()]);
     let mut paths = Vec::new();
     while let Some(directory) = queue.pop_front() {
+        // Esc stops a walk over a large tree at the next directory.
+        check_interrupt()?;
         let Ok(entries) = fs::read_dir(&directory) else {
             continue;
         };
@@ -332,6 +334,8 @@ pub(super) fn read_all(arguments: &str) -> Result<String> {
     let mut output = String::new();
     let mut budget = MAX_OUTPUT_CHARS;
     for path in paths {
+        // One check per file: the read that follows may hit a slow disk.
+        check_interrupt()?;
         let relative = path.strip_prefix(&directory).unwrap_or(&path);
         let prefix = requested.trim_end_matches(|c| c == '/' || c == '\\');
         let display = format!("{prefix}/{}", relative.display());
