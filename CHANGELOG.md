@@ -539,16 +539,6 @@ All notable changes to YopesCLI are recorded here. The format follows
   starved the publish job, so the macOS archive is gone until capacity
   improves. macOS still works from a checkout (`cargo build --release`).
 
-## [0.1.109]
-
-### Added
-- `--isolate` flag runs sessions in isolated git worktrees.
-- `/skills add` form for adding skills.
-- Interrupt any action that is in progress.
-
-### Changed
-- Computer Use agents now use a virtual desktop. Apps covered by DWM not rendered yet.
-
 ## [0.1.108]
 
 ### Added
@@ -647,7 +637,7 @@ First public release.
 - `/effort` reasoning-effort control, saved with the connection.
 - `yopes update` self-update.
 
-[Unreleased]: https://github.com/Jamicaw56/YopesCLI/compare/v0.1.109...HEAD
+[Unreleased]: https://github.com/Jamicaw56/YopesCLI/compare/v0.1.108...HEAD
 [0.1.0]: https://github.com/Jamicaw56/YopesCLI/releases/tag/v0.1.0
 [0.1.99]: https://github.com/Jamicaw56/YopesCLI/releases/tag/v0.1.99
 [0.1.100]: https://github.com/Jamicaw56/YopesCLI/releases/tag/v0.1.100
@@ -659,4 +649,3 @@ First public release.
 [0.1.106]: https://github.com/Jamicaw56/YopesCLI/releases/tag/v0.1.106
 [0.1.107]: https://github.com/Jamicaw56/YopesCLI/releases/tag/v0.1.107
 [0.1.108]: https://github.com/Jamicaw56/YopesCLI/releases/tag/v0.1.108
-[0.1.109]: https://github.com/Jamicaw56/YopesCLI/releases/tag/v0.1.109
