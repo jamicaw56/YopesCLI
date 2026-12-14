@@ -87,6 +87,15 @@ impl App {
         }
     }
 
+    /// The item a click landed on, when a popup drew a row at that screen row.
+    fn clicked_row(&self, row: u16) -> Option<usize> {
+        self.list_hits
+            .borrow()
+            .iter()
+            .find(|(hit, _)| *hit == row)
+            .map(|&(_, index)| index)
+    }
+
     pub(crate) fn handle_mouse(&mut self, mouse: MouseEvent) -> Action {
         // Right-click pastes: terminals swallow Ctrl+V (Windows Terminal does
         // a text-only paste before the app ever sees the key), but captured
@@ -279,9 +288,8 @@ impl App {
                 }
                 MouseEventKind::Down(MouseButton::Left) => {
                     let selected = self
-                        .model_picker
-                        .as_ref()
-                        .map(|p| p.selected)
+                        .clicked_row(mouse.row)
+                        .or_else(|| self.model_picker.as_ref().map(|p| p.selected))
                         .unwrap_or_default();
                     let matches = self.model_matches();
                     let picked = matches
@@ -314,9 +322,8 @@ impl App {
                 }
                 MouseEventKind::Down(MouseButton::Left) => {
                     let selected = self
-                        .session_picker
-                        .as_ref()
-                        .map(|p| p.selected)
+                        .clicked_row(mouse.row)
+                        .or_else(|| self.session_picker.as_ref().map(|p| p.selected))
                         .unwrap_or_default();
                     let sessions = self.session_matches();
                     let picked = sessions
@@ -349,9 +356,8 @@ impl App {
                 }
                 MouseEventKind::Down(MouseButton::Left) => {
                     let selected = self
-                        .revert_picker
-                        .as_ref()
-                        .map(|p| p.selected)
+                        .clicked_row(mouse.row)
+                        .or_else(|| self.revert_picker.as_ref().map(|p| p.selected))
                         .unwrap_or_default();
                     let matches = self.revert_matches();
                     let picked = matches
@@ -384,9 +390,8 @@ impl App {
                 }
                 MouseEventKind::Down(MouseButton::Left) => {
                     let selected = self
-                        .timeline_picker
-                        .as_ref()
-                        .map(|p| p.selected)
+                        .clicked_row(mouse.row)
+                        .or_else(|| self.timeline_picker.as_ref().map(|p| p.selected))
                         .unwrap_or_default();
                     let matches = self.timeline_matches();
                     let picked = matches
@@ -413,6 +418,11 @@ impl App {
                     return Action::None;
                 }
                 MouseEventKind::Down(MouseButton::Left) => {
+                    // A click runs the command under the pointer, not the one
+                    // the arrows left highlighted.
+                    if let Some(index) = self.clicked_row(mouse.row) {
+                        self.palette_index = index;
+                    }
                     return self.palette_accept();
                 }
                 _ => {}

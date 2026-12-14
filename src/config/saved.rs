@@ -59,10 +59,10 @@ pub(super) struct SavedConfig {
     /// set, the shared one otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) discord_client_id: Option<String>,
-    /// Set by `/set discord off`: presence stays off even though the shared
-    /// application id is always available as the default.
+    /// Set by `/set discord on` or by saving an application id: Rich Presence
+    /// is opt-in, and a config without this flag sends nothing to Discord.
     #[serde(default, skip_serializing_if = "is_false")]
-    pub(super) discord_off: bool,
+    pub(super) discord_on: bool,
     /// Reasoning effort sent with OpenAI-compatible requests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) reasoning_effort: Option<String>,
@@ -162,7 +162,7 @@ impl SavedConfig {
             tavily_api_key: None,
             auto_compact: true,
             discord_client_id: None,
-            discord_off: false,
+            discord_on: false,
             reasoning_effort: None,
             theme: None,
             custom_theme: BTreeMap::new(),
@@ -803,24 +803,22 @@ pub(crate) fn save_chat_url(path: &Path, value: Option<String>) -> Result<()> {
     })
 }
 
-/// The Discord application id Rich Presence uses: the shared one until the user
-/// points it at their own application, and `None` once they turned it off.
+/// The Discord application id Rich Presence uses: `None` unless the user turned
+/// the card on, so an untouched config never opens the IPC socket.
 pub(crate) fn load_discord_client_id(path: &Path) -> Option<String> {
-    let saved = load_saved(path).ok().flatten();
-    match saved {
-        Some(saved) if saved.discord_off => None,
-        Some(saved) => Some(
-            saved
-                .discord_client_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|id| !id.is_empty())
-                .unwrap_or(crate::discord::SHARED_CLIENT_ID)
-                .to_owned(),
-        ),
-        // No config yet: the shared application is the default.
-        None => Some(crate::discord::SHARED_CLIENT_ID.to_owned()),
+    let saved = load_saved(path).ok().flatten()?;
+    if !saved.discord_on {
+        return None;
     }
+    Some(
+        saved
+            .discord_client_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .unwrap_or(crate::discord::SHARED_CLIENT_ID)
+            .to_owned(),
+    )
 }
 
 /// Store a Discord application id, or turn the presence off with `None`. An id
@@ -828,7 +826,7 @@ pub(crate) fn load_discord_client_id(path: &Path) -> Option<String> {
 /// application instead of forgetting it.
 pub(crate) fn save_discord_client_id(path: &Path, value: Option<String>) -> Result<()> {
     update_saved(path, |saved| {
-        saved.discord_off = value.is_none();
+        saved.discord_on = value.is_some();
         if let Some(value) = value.map(|value| value.trim().to_owned()) {
             if !value.is_empty() {
                 saved.discord_client_id = Some(value);
@@ -840,7 +838,7 @@ pub(crate) fn save_discord_client_id(path: &Path, value: Option<String>) -> Resu
 /// `/set discord on`: back to the shared application, or to the user's own id
 /// when they set one before turning presence off.
 pub(crate) fn enable_discord(path: &Path) -> Result<()> {
-    update_saved(path, |saved| saved.discord_off = false)
+    update_saved(path, |saved| saved.discord_on = true)
 }
 
 /// The network knobs every HTTP client is built from.

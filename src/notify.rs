@@ -1,31 +1,19 @@
-//! Done and needs-approval pings: the terminal bell, plus a Windows toast
-//! when yopes runs on Windows.
+//! Done and needs-approval pings: a Windows toast when yopes runs on Windows.
 //!
 //! The point is to be reachable while you are doing something else: a turn
 //! that ends, or a tool that stops to ask, should not be found by chance when
 //! you look back at the window. Nothing here is on a timer and nothing blocks:
-//! the toast runs on a thread of its own, and a machine without PowerShell
-//! just gets the bell.
-
-#[cfg(not(test))]
-use std::io::Write;
+//! the toast runs on a thread of its own. No bell byte is written to the
+//! terminal: the reply is already on screen, and a bell becomes a beep out of
+//! every laptop speaker.
 
 use crate::app::App;
 
-/// A headless run has no window to ping, and the bell byte would land in the
-/// reply a script is reading: `yopes run` turns pings off.
+/// A headless run has no window to ping: `yopes run` turns pings off.
 static ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 pub fn set_enabled(enabled: bool) {
     ENABLED.store(enabled, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// A bell is one byte on stdout; a terminal that ignores it ignores it.
-#[cfg(not(test))]
-fn bell() {
-    let mut out = std::io::stdout();
-    let _ = out.write_all(b"\x07");
-    let _ = out.flush();
 }
 
 /// The Windows toast, fired and forgotten.
@@ -76,14 +64,13 @@ fn xml_escape(text: &str) -> String {
     escaped
 }
 
-/// One ping: bell now, toast after. Tests never ring or spawn a shell: only
-/// the wording is under test.
+/// One ping: the toast, and nothing that beeps. Tests never spawn a shell:
+/// only the wording is under test.
 #[cfg(not(test))]
 fn ping(title: &str, body: &str) {
     if !ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
-    bell();
     toast(title, body);
 }
 

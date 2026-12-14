@@ -396,9 +396,9 @@ impl App {
         }
     }
 
-    /// `/set discord [on|off|<application id>]`: Rich Presence, on out of the
-    /// box through the shared application in `discord::SHARED_CLIENT_ID`, so
-    /// nobody uploads an asset. `off` saves the switch as off; an id points the
+    /// `/set discord [on|off|<application id>]`: Rich Presence, off until it is
+    /// asked for. `on` uses the shared application in
+    /// `discord::SHARED_CLIENT_ID`, so nobody uploads an asset; an id points the
     /// card at the user's own application instead.
     pub(crate) fn set_discord(&mut self, value: &str) {
         let value = value.trim();

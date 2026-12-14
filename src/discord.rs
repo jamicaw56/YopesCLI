@@ -1,4 +1,4 @@
-//! Discord Rich Presence over the local IPC socket, opt-in.
+//! Discord Rich Presence over the local IPC socket, opt-in and off by default.
 //!
 //! Discord exposes a named pipe (Windows) or a unix socket next to its
 //! runtime dir, one per running client: `discord-ipc-0` upward. The protocol is
@@ -18,10 +18,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::app::App;
 
-/// The Discord application every install shares, so Rich Presence works out of
-/// the box: its art assets (`yopes_logo`) are uploaded once by its owner rather
-/// than by every user. `/set discord <id>` replaces it, `/set discord off`
-/// stops it.
+/// The Discord application every install shares once Rich Presence is turned
+/// on (`/set discord on`): its art assets (`yopes_logo`) are uploaded once by
+/// its owner rather than by every user. `/set discord <id>` replaces it,
+/// `/set discord off` stops it.
 pub const SHARED_CLIENT_ID: &str = "1575038439441563750";
 
 /// The asset key of the large image: the blue pixel Y uploaded to the Discord

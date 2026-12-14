@@ -81,6 +81,7 @@ pub(super) fn draw_model_picker(frame: &mut Frame, app: &App, picker: &ListPicke
         return;
     }
     let rows = app.model_picker_rows();
+    app.list_hits.borrow_mut().clear();
     let selected = picker.selected.min(models.len() - 1);
     // The popup shows a window of the rows, moving with the selection.
     let visible = inner.height as usize;
@@ -110,6 +111,7 @@ pub(super) fn draw_model_picker(frame: &mut Frame, app: &App, picker: &ListPicke
             continue;
         };
         let model = &models[*index];
+        app.list_hits.borrow_mut().push((row.y, *index));
         let chosen = *index == selected;
         let marker = if chosen { "› " } else { "  " };
 
@@ -230,9 +232,11 @@ pub(super) fn draw_session_picker(frame: &mut Frame, app: &App, picker: &ListPic
     // Rows show a window of the whole list, moving with the selection.
     let visible = inner.height as usize;
     let start = selected.saturating_sub(visible.saturating_sub(1));
+    app.list_hits.borrow_mut().clear();
     for (offset, entry) in sessions.iter().skip(start).take(visible).enumerate() {
         let index = start + offset;
         let row = Rect::new(inner.x, inner.y + offset as u16, inner.width, 1);
+        app.list_hits.borrow_mut().push((row.y, index));
         let chosen = index == selected;
         let doomed = picker.delete_confirm.as_ref() == Some(&entry.path);
         let marker = match (doomed, chosen) {
@@ -335,8 +339,10 @@ pub(super) fn draw_revert_picker(frame: &mut Frame, app: &App, picker: &ListPick
     // Rows show a window of the whole list, moving with the selection.
     let visible = inner.height as usize;
     let start = selected.saturating_sub(visible.saturating_sub(1));
+    app.list_hits.borrow_mut().clear();
     for (offset, (_, excerpt)) in matches.iter().skip(start).take(visible).enumerate() {
         let row = Rect::new(inner.x, inner.y + offset as u16, inner.width, 1);
+        app.list_hits.borrow_mut().push((row.y, start + offset));
         let chosen = start + offset == selected;
         let marker = if chosen { "› " } else { "  " };
         let title_style = if chosen {
@@ -404,8 +410,10 @@ pub(super) fn draw_timeline_picker(frame: &mut Frame, app: &App, picker: &ListPi
     let selected = picker.selected.min(matches.len() - 1);
     let visible = inner.height as usize;
     let start = selected.saturating_sub(visible.saturating_sub(1));
+    app.list_hits.borrow_mut().clear();
     for (offset, (_, excerpt)) in matches.iter().skip(start).take(visible).enumerate() {
         let row = Rect::new(inner.x, inner.y + offset as u16, inner.width, 1);
+        app.list_hits.borrow_mut().push((row.y, start + offset));
         let chosen = start + offset == selected;
         let marker = if chosen { "› " } else { "  " };
         let title_style = if chosen {
@@ -484,9 +492,11 @@ pub(super) fn draw_palette(frame: &mut Frame, app: &App, palette: &[Suggestion],
     let visible = usize::from(inner.height);
     let start = selected.saturating_sub(visible.saturating_sub(1));
     let name_col_width = (usize::from(inner.width) * 35 / 100).clamp(18, 28);
+    app.list_hits.borrow_mut().clear();
     for (offset, command) in palette.iter().skip(start).take(visible).enumerate() {
         let index = start + offset;
         let row = Rect::new(inner.x, inner.y + offset as u16, inner.width, 1);
+        app.list_hits.borrow_mut().push((row.y, index));
         let chosen = index == selected;
         let marker = if chosen { "› " } else { "  " };
         let name = command.label.as_str();

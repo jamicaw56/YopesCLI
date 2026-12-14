@@ -547,6 +547,10 @@ pub struct App {
     /// The sidebar's on-screen area as (x, y, width, height), refilled each
     /// draw: the wheel scroll hit-tests against it.
     pub(crate) sidebar_area: Option<(u16, u16, u16, u16)>,
+    /// Rows of whichever popup drew last, as (screen row, item index): a click
+    /// picks the row under the pointer, not the highlighted one, so a picker
+    /// works from a touchpad without touching the arrows.
+    pub(crate) list_hits: std::cell::RefCell<Vec<(u16, usize)>>,
     palette_index: usize,
     palette_hidden: bool,
     connect: Option<ConnectState>,
@@ -693,6 +697,7 @@ impl App {
             sidebar_hits: Vec::new(),
             sidebar_scroll: 0,
             sidebar_area: None,
+            list_hits: std::cell::RefCell::new(Vec::new()),
             palette_index: 0,
             palette_hidden: false,
             connect: None,

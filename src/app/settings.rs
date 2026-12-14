@@ -952,23 +952,24 @@ mod tests {
     }
 
     #[test]
-    fn the_discord_row_starts_on_the_shared_application_and_cycles_off_and_on() {
+    fn the_discord_row_starts_off_and_cycles_on_through_the_shared_application() {
         let _guard = crate::theme::lock();
         let dir = crate::temp::unique_dir("yopes-discord-setting");
         let mut app = test_app();
         app.config_path = dir.join("config.json");
-        // A fresh config uses the shared application: nothing to set up first.
-        assert_eq!(app.setting_value("discord"), "on");
+        // Opt-in: a fresh config sends nothing to Discord until the row is
+        // switched on.
+        assert_eq!(app.setting_value("discord"), "off");
         app.command("/settings");
         select(&mut app, "discord");
-        press(&mut app, KeyCode::Right);
-        assert_eq!(app.setting_value("discord"), "off");
         press(&mut app, KeyCode::Right);
         assert_eq!(app.setting_value("discord"), "on");
         assert_eq!(
             app.discord_client_id.as_deref(),
             Some(crate::discord::SHARED_CLIENT_ID)
         );
+        press(&mut app, KeyCode::Right);
+        assert_eq!(app.setting_value("discord"), "off");
         // A user's own application id wins over the shared one.
         app.command("/set discord 123456789012345678");
         assert_eq!(app.discord_client_id.as_deref(), Some("123456789012345678"));
@@ -1490,7 +1491,7 @@ mod tests {
         );
         // The shared application is not something to edit: the field starts
         // empty so nothing is typed over the default.
-        assert_eq!(app.setting_value("discord-id"), "shared");
+        assert_eq!(app.setting_value("discord-id"), "off");
         select(&mut app, "discord-id");
         press(&mut app, KeyCode::Enter);
         assert_eq!(
@@ -1503,7 +1504,7 @@ mod tests {
         // than saving it.
         type_text(&mut app, "1234");
         press(&mut app, KeyCode::Enter);
-        assert_eq!(app.setting_value("discord-id"), "shared");
+        assert_eq!(app.setting_value("discord-id"), "off");
         assert!(
             app.notice
                 .as_ref()
