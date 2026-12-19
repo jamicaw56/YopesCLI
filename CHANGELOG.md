@@ -539,6 +539,12 @@ All notable changes to YopesCLI are recorded here. The format follows
   starved the publish job, so the macOS archive is gone until capacity
   improves. macOS still works from a checkout (`cargo build --release`).
 
+## [0.1.111]
+
+### Changed
+
+- Change web search tavily to Exa
+
 ## [0.1.110]
 
 ### Changed
@@ -656,7 +662,7 @@ First public release.
 - `/effort` reasoning-effort control, saved with the connection.
 - `yopes update` self-update.
 
-[Unreleased]: https://github.com/Jamicaw56/YopesCLI/compare/v0.1.110...HEAD
+[Unreleased]: https://github.com/Jamicaw56/YopesCLI/compare/v0.1.111...HEAD
 [0.1.0]: https://github.com/Jamicaw56/YopesCLI/releases/tag/v0.1.0
 [0.1.99]: https://github.com/Jamicaw56/YopesCLI/releases/tag/v0.1.99
 [0.1.100]: https://github.com/Jamicaw56/YopesCLI/releases/tag/v0.1.100
@@ -670,3 +676,4 @@ First public release.
 [0.1.108]: https://github.com/Jamicaw56/YopesCLI/releases/tag/v0.1.108
 [0.1.109]: https://github.com/Jamicaw56/YopesCLI/releases/tag/v0.1.109
 [0.1.110]: https://github.com/Jamicaw56/YopesCLI/releases/tag/v0.1.110
+[0.1.111]: https://github.com/Jamicaw56/YopesCLI/releases/tag/v0.1.111
