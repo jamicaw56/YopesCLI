@@ -8,8 +8,8 @@
 pub(crate) const EFFORT_CHOICES: &str = "Usage: /set effort off|none|low|medium|high|max";
 
 /// The keys `/set` accepts, so an unknown one can list them.
-pub(crate) const SET_KEYS: &str = "tools, theme, border, motion, weather, system, compact, effort, discord, music, image-endpoint, \
-     chat-endpoint, http2, proxy, ca, header";
+pub(crate) const SET_KEYS: &str = "tools, theme, border, motion, weather, websearch, system, compact, effort, discord, music, \
+     image-endpoint, chat-endpoint, http2, proxy, ca, header";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CommandSpec {
@@ -208,6 +208,10 @@ fn argument_words(command: &str, words: &[&str]) -> Vec<(String, &'static str)> 
                 "weather",
                 "Rain, clouds and sun in theme auto: /set weather <city>",
             ),
+            (
+                "websearch",
+                "Web search provider: auto, tavily, exa, duckduckgo or off",
+            ),
             ("system", "Custom system prompt"),
             ("compact", "Automatic context compaction"),
             ("effort", "Reasoning effort"),
@@ -259,6 +263,13 @@ fn argument_words(command: &str, words: &[&str]) -> Vec<(String, &'static str)> 
         ("/set", ["compact"]) => list(&[
             ("on", "Summarize history when the context fills"),
             ("off", "Never compact automatically"),
+        ]),
+        ("/set", ["websearch"]) => list(&[
+            ("auto", "Keyed providers in turn, DuckDuckGo last"),
+            ("tavily", "Tavily only · needs TAVILY_API_KEY"),
+            ("exa", "Exa only · needs EXA_API_KEY"),
+            ("duckduckgo", "DuckDuckGo lite, no key needed"),
+            ("off", "Hide web_search from the model"),
         ]),
         ("/set", ["discord"]) => list(&[
             ("off", "Presence off: no socket, nothing sent"),
@@ -612,6 +623,7 @@ mod tests {
                 "border",
                 "motion",
                 "weather",
+                "websearch",
                 "system",
                 "compact",
                 "effort",

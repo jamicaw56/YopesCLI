@@ -372,6 +372,72 @@ impl App {
         }
     }
 
+    /// `/set websearch [auto|tavily|exa|duckduckgo|off]`: which provider
+    /// web_search uses. `auto` tries every keyed provider in turn and falls
+    /// back to DuckDuckGo; a named provider alone never fails over.
+    pub(crate) fn set_websearch(&mut self, value: &str) {
+        let value = value.trim();
+        if value.is_empty() {
+            let settings = config::load_websearch_at(&self.config_path);
+            let missing = |name: &str, present: bool| {
+                if present {
+                    String::new()
+                } else {
+                    format!(" · no {name} key set")
+                }
+            };
+            let detail = match settings.provider.as_str() {
+                "off" => " · web_search is hidden from the model".to_owned(),
+                "tavily" => missing(
+                    "Tavily",
+                    self.tavily_key().is_some_and(|key| !key.trim().is_empty()),
+                ),
+                "exa" => missing(
+                    "Exa",
+                    settings
+                        .exa_api_key
+                        .as_deref()
+                        .is_some_and(|key| !key.trim().is_empty()),
+                ),
+                "duckduckgo" => " · no key needed".to_owned(),
+                _ => " · keyed providers first, DuckDuckGo last".to_owned(),
+            };
+            self.info(format!(
+                "Web search: {}{detail} · /set websearch {}",
+                settings.provider,
+                config::WEBSEARCH_CHOICES
+            ));
+            return;
+        }
+        let Some(choice) = config::websearch_choice(value) else {
+            self.error(format!(
+                "Usage: /set websearch {}, not `{value}`",
+                config::WEBSEARCH_CHOICES
+            ));
+            return;
+        };
+        if let Err(error) = config::save_websearch_choice(&self.config_path, choice) {
+            self.error(format!("Could not save the web search provider: {error:#}"));
+            return;
+        }
+        let note = match choice {
+            "tavily" if self.tavily_key().is_none_or(|key| key.trim().is_empty()) => {
+                " · TAVILY_API_KEY is not set"
+            }
+            "exa"
+                if config::load_websearch_at(&self.config_path)
+                    .exa_api_key
+                    .as_deref()
+                    .is_none_or(|key| key.trim().is_empty()) =>
+            {
+                " · EXA_API_KEY is not set"
+            }
+            "off" => " · web_search hidden from the model",
+            _ => "",
+        };
+        self.info(format!("Web search: {choice}{note}"));
+    }
+
     /// `/set system [text]`: the custom system prompt, or `off` to clear it.
     pub(crate) fn set_custom_system_prompt(&mut self, value: &str) {
         let value = value.trim().to_owned();

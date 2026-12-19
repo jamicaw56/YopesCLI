@@ -31,11 +31,75 @@ pub(crate) use saved::{
     save_diff_sides, save_discord_client_id, save_endpoint_secret, save_headers, save_http2,
     save_image_url, save_last_seen_version, save_model, save_motion, save_music, save_permission,
     save_proxy, save_reasoning_effort, save_system_prompt, save_theme, save_weather,
-    update_endpoint_models, update_model_context_window,
+    save_websearch_choice, update_endpoint_models, update_model_context_window,
 };
 use saved::{custom_providers, load_saved, resolve_api_key};
 
 const CONFIG_VERSION: u32 = 1;
+
+/// The `/set websearch` values, for usage text and completion.
+pub(crate) const WEBSEARCH_CHOICES: &str = "auto, tavily, exa, duckduckgo, off";
+
+/// Normalize a web search provider name to its canonical value.
+pub(crate) fn websearch_choice(value: &str) -> Option<&'static str> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "" | "auto" | "random" | "on" => Some("auto"),
+        "tavily" => Some("tavily"),
+        "exa" => Some("exa"),
+        "duckduckgo" | "ddg" => Some("duckduckgo"),
+        "off" | "none" | "false" => Some("off"),
+        _ => None,
+    }
+}
+
+/// Effective web search settings: provider keys from the environment override
+/// the saved config, and `YOPES_WEBSEARCH` overrides the saved provider.
+#[derive(Clone, Debug)]
+pub(crate) struct WebSearchSettings {
+    pub provider: String,
+    pub tavily_api_key: Option<String>,
+    pub exa_api_key: Option<String>,
+}
+
+pub(crate) fn load_websearch() -> WebSearchSettings {
+    load_websearch_at(&default_config_path())
+}
+
+pub(crate) fn load_websearch_at(path: &Path) -> WebSearchSettings {
+    let saved = load_saved(path).ok().flatten();
+    let provider = env::var("YOPES_WEBSEARCH")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| saved.as_ref().and_then(|saved| saved.websearch.clone()))
+        .as_deref()
+        .and_then(websearch_choice)
+        .unwrap_or("auto")
+        .to_owned();
+    let key = |env_name: &str, stored: Option<&String>| {
+        env::var(env_name)
+            .ok()
+            .filter(|key| !key.trim().is_empty())
+            .or_else(|| stored.cloned().filter(|key| !key.trim().is_empty()))
+    };
+    WebSearchSettings {
+        provider,
+        tavily_api_key: key(
+            "TAVILY_API_KEY",
+            saved
+                .as_ref()
+                .and_then(|saved| saved.tavily_api_key.as_ref()),
+        ),
+        exa_api_key: key(
+            "EXA_API_KEY",
+            saved.as_ref().and_then(|saved| saved.exa_api_key.as_ref()),
+        ),
+    }
+}
+
+/// Whether the web_search tool should be advertised: `off` hides it.
+pub(crate) fn websearch_enabled() -> bool {
+    load_websearch().provider != "off"
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, ValueEnum)]
 #[serde(rename_all = "lowercase")]

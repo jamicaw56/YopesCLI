@@ -1,4 +1,8 @@
-use std::{env, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 use super::*;
 
@@ -27,9 +31,214 @@ pub(super) fn web_search(arguments: &str, api_key: Option<&str>) -> Result<Strin
         bail!("query cannot be empty");
     }
     let max_results = args.max_results.unwrap_or(5).clamp(1, MAX_WEB_RESULTS);
-    match api_key.map(str::trim).filter(|key| !key.is_empty()) {
-        Some(api_key) => tavily_search(query, max_results, api_key),
-        None => duckduckgo_search(query, max_results),
+    let settings = crate::config::load_websearch();
+    if settings.provider == "off" {
+        bail!("web search is disabled · /set websearch auto to turn it on");
+    }
+    let tavily = api_key
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+        .or(settings.tavily_api_key.as_deref().map(str::trim));
+    let exa = settings
+        .exa_api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|key| !key.is_empty());
+    let choice = settings.provider.as_str();
+    let named = choice != "auto";
+    let mut last_error = None;
+    for provider in plan(&choice, tavily.is_some(), exa.is_some()) {
+        if cooling(provider) {
+            continue;
+        }
+        let attempt = match provider {
+            "tavily" => match tavily {
+                Some(key) => tavily_search(query, max_results, key),
+                None => Err(anyhow::anyhow!("no Tavily key")),
+            },
+            "exa" => match exa.as_deref() {
+                Some(key) => exa_search(query, max_results, key),
+                None => Err(anyhow::anyhow!("no Exa key")),
+            },
+            _ => duckduckgo_search(query, max_results),
+        };
+        match attempt {
+            Ok(output) => return Ok(output),
+            Err(error) => {
+                if named {
+                    return Err(error);
+                }
+                if let Some(status) = error.downcast_ref::<ProviderStatus>() {
+                    match status.status {
+                        429 => cool(provider, status.retry_after.unwrap_or(RATE_COOLDOWN)),
+                        402 | 432 | 433 | 500..=599 => cool(provider, QUOTA_COOLDOWN),
+                        _ => {}
+                    }
+                }
+                last_error = Some(error);
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| anyhow::anyhow!("every search provider is cooling down")))
+}
+
+/// A provider answered with an HTTP error: the failover reads its status.
+#[derive(Debug)]
+struct ProviderStatus {
+    status: u16,
+    retry_after: Option<Duration>,
+    detail: String,
+}
+
+impl std::fmt::Display for ProviderStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.detail)
+    }
+}
+
+impl std::error::Error for ProviderStatus {}
+
+const RATE_COOLDOWN: Duration = Duration::from_secs(60);
+const QUOTA_COOLDOWN: Duration = Duration::from_secs(15 * 60);
+const EXA_SEARCH_URL: &str = "https://api.exa.ai/search";
+
+/// Providers in cooldown, name -> when they may be tried again. Shared by
+/// every search in this process.
+static COOLDOWNS: Mutex<Option<HashMap<&'static str, Instant>>> = Mutex::new(None);
+
+fn cooling(provider: &'static str) -> bool {
+    let mut guard = COOLDOWNS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let map = guard.get_or_insert_with(HashMap::new);
+    match map.get(provider) {
+        Some(until) if Instant::now() < *until => true,
+        Some(_) => {
+            map.remove(provider);
+            false
+        }
+        None => false,
+    }
+}
+
+fn cool(provider: &'static str, for_how_long: Duration) {
+    let mut guard = COOLDOWNS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    guard
+        .get_or_insert_with(HashMap::new)
+        .insert(provider, Instant::now() + for_how_long);
+}
+
+fn retry_after_header(response: &reqwest::blocking::Response) -> Option<Duration> {
+    response
+        .headers()
+        .get("retry-after")?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .map(Duration::from_secs)
+}
+
+/// Provider order for a choice. `auto` tries each keyed provider in turn and
+/// DuckDuckGo last; a named provider is tried alone and never fails over.
+fn plan(choice: &str, has_tavily: bool, has_exa: bool) -> Vec<&'static str> {
+    match choice {
+        "tavily" => vec!["tavily"],
+        "exa" => vec!["exa"],
+        "duckduckgo" => vec!["duckduckgo"],
+        _ => {
+            let mut order = Vec::new();
+            if has_tavily {
+                order.push("tavily");
+            }
+            if has_exa {
+                order.push("exa");
+            }
+            order.push("duckduckgo");
+            order
+        }
+    }
+}
+
+/// Exa: one POST, key in `x-api-key`, page text as the snippet.
+fn exa_search(query: &str, max_results: usize, api_key: &str) -> Result<String> {
+    let client = crate::net::blocking_builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
+        .build()
+        .context("creating the search client")?;
+    let response = client
+        .post(EXA_SEARCH_URL)
+        .header("x-api-key", api_key)
+        .json(&json!({ "query": query, "numResults": max_results, "contents": { "text": true } }))
+        .send()
+        .context("contacting Exa")?;
+    let status = response.status();
+    let retry_after = retry_after_header(&response);
+    let body: Value = response.json().context("reading the Exa response")?;
+    if !status.is_success() {
+        return Err(ProviderStatus {
+            status: status.as_u16(),
+            retry_after,
+            detail: format!("Exa returned {status}"),
+        }
+        .into());
+    }
+    let results = body
+        .get("results")
+        .and_then(Value::as_array)
+        .context("the Exa response has no results")?;
+    if results.is_empty() {
+        return Ok(format!("{query}\n(no results)"));
+    }
+    let mut output = format!("{query}\n");
+    for (index, result) in results.iter().enumerate() {
+        let title = result
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("(untitled)");
+        let url = result
+            .get("url")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let snippet = result
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        output.push_str(&format!(
+            "\n{}. {title}\n{url}\n{}\n",
+            index + 1,
+            snippet.trim()
+        ));
+    }
+    Ok(truncate_output(output))
+}
+
+#[cfg(test)]
+mod failover_tests {
+    use std::time::Duration;
+
+    use super::{cool, cooling, plan};
+
+    #[test]
+    fn auto_orders_keyed_providers_then_duckduckgo_and_named_never_fails_over() {
+        assert_eq!(
+            plan("auto", true, true),
+            vec!["tavily", "exa", "duckduckgo"]
+        );
+        assert_eq!(plan("auto", false, false), vec!["duckduckgo"]);
+        assert_eq!(plan("exa", true, true), vec!["exa"]);
+    }
+
+    #[test]
+    fn cooled_provider_is_skipped_until_its_window_ends() {
+        cool("test-provider", Duration::from_secs(60));
+        assert!(cooling("test-provider"));
+        cool("test-expired", Duration::ZERO);
+        assert!(!cooling("test-expired"));
     }
 }
 
@@ -47,13 +256,19 @@ fn tavily_search(query: &str, max_results: usize, api_key: &str) -> Result<Strin
         .send()
         .context("contacting Tavily")?;
     let status = response.status();
+    let retry_after = retry_after_header(&response);
     let body: Value = response.json().context("reading the Tavily response")?;
     if !status.is_success() {
         let message = body
             .get("detail")
             .and_then(Value::as_str)
             .unwrap_or("no detail");
-        bail!("Tavily returned {status}: {message}");
+        return Err(ProviderStatus {
+            status: status.as_u16(),
+            retry_after,
+            detail: format!("Tavily returned {status}: {message}"),
+        }
+        .into());
     }
     let results = body
         .get("results")
@@ -103,7 +318,12 @@ fn duckduckgo_search(query: &str, max_results: usize) -> Result<String> {
     let status = response.status();
     let body = response.text().context("reading the DuckDuckGo response")?;
     if !status.is_success() {
-        bail!("DuckDuckGo returned {status}");
+        return Err(ProviderStatus {
+            status: status.as_u16(),
+            retry_after: None,
+            detail: format!("DuckDuckGo returned {status}"),
+        }
+        .into());
     }
     let results = duckduckgo_results(&body, max_results);
     if results.is_empty() {

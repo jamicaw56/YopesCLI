@@ -52,6 +52,13 @@ pub(super) struct SavedConfig {
     /// Tavily key for the web_search tool; `TAVILY_API_KEY` overrides it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) tavily_api_key: Option<String>,
+    /// Web search provider for the web_search tool: auto, tavily, exa,
+    /// duckduckgo or off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) websearch: Option<String>,
+    /// Exa key for the web_search tool; `EXA_API_KEY` overrides it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) exa_api_key: Option<String>,
     /// Whether compaction summarizes older turns automatically.
     #[serde(default = "auto_compact_default")]
     pub(super) auto_compact: bool,
@@ -160,6 +167,8 @@ impl SavedConfig {
             secret: StoredSecret::default(),
             provider_keys: BTreeMap::new(),
             tavily_api_key: None,
+            websearch: None,
+            exa_api_key: None,
             auto_compact: true,
             discord_client_id: None,
             discord_on: false,
@@ -914,6 +923,11 @@ pub(crate) fn save_reasoning_effort(path: &Path, value: Option<String>) -> Resul
 /// Store the UI theme name, in place.
 pub(crate) fn save_theme(path: &Path, value: &str) -> Result<()> {
     update_saved(path, |saved| saved.theme = Some(value.to_owned()))
+}
+
+/// Store the web search provider choice, in place.
+pub(crate) fn save_websearch_choice(path: &Path, value: &str) -> Result<()> {
+    update_saved(path, |saved| saved.websearch = Some(value.to_owned()))
 }
 
 /// Store the pinned animation level, in place.

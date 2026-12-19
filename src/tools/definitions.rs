@@ -715,6 +715,14 @@ pub fn definitions() -> Value {
     // One schema per literal: the macro expands each item itself, so adding
     // the deepest tool here would exhaust the recursion limit.
     if let Some(items) = value.as_array_mut() {
+        if !crate::config::websearch_enabled() {
+            items.retain(|tool| {
+                tool.get("function")
+                    .and_then(|function| function.get("name"))
+                    .and_then(Value::as_str)
+                    != Some("web_search")
+            });
+        }
         items.push(apply_patch_schema());
         items.push(computer_use_schema());
         items.extend(crate::tools::custom::definitions());

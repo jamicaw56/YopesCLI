@@ -575,6 +575,7 @@ impl App {
                     "border" | "frame" => self.set_border(&value),
                     "motion" | "animation" => self.set_motion(&value),
                     "weather" => self.set_weather(&value),
+                    "websearch" | "web" => self.set_websearch(&value),
                     "system" | "prompt" => self.set_custom_system_prompt(&value),
                     "effort" | "reasoning" => self.set_effort(&value),
                     "compact" => return self.set_compact(&value),
